@@ -1,6 +1,15 @@
 import { ACTS, BOSSES, CHAMBERS, REAGENTS, THEMES, getReagentById } from '../contracts/catalog';
 import type { ActId, ChamberId, GamePhase, HudSnapshot, QualityTier, ThemeId } from '../contracts/types';
 import type { GameController } from '../game/GameController';
+import {
+  GESTURE_SVG_DRAG,
+  GESTURE_SVG_PEARL,
+  GESTURE_SVG_STITCH,
+  THEME_SHORT_LABELS,
+  renderBossSvg,
+  renderFrameShapeSvg,
+  renderReagentSvg,
+} from './alchemicalSvg';
 
 const ICON_SOUND_ON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>`;
 const ICON_SOUND_OFF = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5z"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`;
@@ -47,6 +56,7 @@ export class UIManager {
     timerReadout: HTMLElement | null;
     bossWrap: HTMLElement | null;
     bossName: HTMLElement | null;
+    bossHpText: HTMLElement | null;
     bossFill: HTMLElement | null;
     bossPhase: HTMLElement | null;
     onboardingPill: HTMLElement | null;
@@ -63,6 +73,7 @@ export class UIManager {
     timerReadout: null,
     bossWrap: null,
     bossName: null,
+    bossHpText: null,
     bossFill: null,
     bossPhase: null,
     onboardingPill: null,
@@ -164,6 +175,7 @@ export class UIManager {
       el.style.display = 'block';
       el.textContent = item.text;
       el.style.color = item.color;
+      el.style.borderColor = item.color;
       el.style.opacity = alpha.toFixed(2);
       el.style.transform = `translate3d(${Math.round(screen.x)}px, ${Math.round(screen.y)}px, 0) translate(-50%, -50%) scale(${item.scale.toFixed(2)})`;
     }
@@ -181,9 +193,10 @@ export class UIManager {
 
     this.screenContainer.innerHTML = `
       <div class="title-stage">
+        <div class="title-top-scrim" aria-hidden="true"></div>
         <div class="title-top-utilities">
           <div class="title-essence-whisper" aria-label="Alchemical Essence">
-            <span>✦</span>
+            <span class="essence-star">✦</span>
             <span>${save.essences.toLocaleString()} ESSENCE</span>
           </div>
           <div class="utility-row">
@@ -203,7 +216,10 @@ export class UIManager {
             alt="Newton Black Optical Crest"
             onerror="this.classList.add('hidden')"
           />
-          <h1 class="hero-wordmark">NEWTON BLACK</h1>
+          <h1 class="hero-wordmark">
+            <span class="hero-wordmark-halo" aria-hidden="true">NEWTON BLACK</span>
+            <span class="hero-wordmark-fill">NEWTON BLACK</span>
+          </h1>
           <p class="hero-tagline">THIN-FILM ALCHEMY • TOUCH THE LIVING MEMBRANE</p>
         </div>
 
@@ -251,37 +267,52 @@ export class UIManager {
     if (whisperAfter) whisperAfter.textContent = this.updateStatusText;
   }
 
-  // ---------- 2. DIEGETIC GAMEPLAY HUD ----------
+  // ---------- 2. DIEGETIC GAMEPLAY HUD (2-ZONE NON-COLLIDING TOP BAR) ----------
 
   private renderPlayingHud(hud: HudSnapshot): void {
     this.screenContainer.innerHTML = `
       <div class="rim-danger-vignette" data-ref="vignette"></div>
       <div class="hud-shell">
-        <div class="hud-top">
-          <div class="hud-score-cluster">
-            <div class="hud-chamber-label" data-ref="chamberLabel"></div>
-            <div class="hud-score-row">
-              <div class="hud-score-value" data-ref="scoreValue">0</div>
-              <div class="hud-chain-badge" data-ref="chainBadge" style="display:none"></div>
+        <div class="hud-top-scrim" aria-hidden="true"></div>
+
+        <div class="hud-top-zone">
+          <!-- ROW 1: Strict 1fr auto 1fr inside 100vw, zero overflow on 390px -->
+          <div class="hud-top">
+            <div class="hud-score-cluster">
+              <div class="hud-chamber-label" data-ref="chamberLabel"></div>
+              <div class="hud-score-row">
+                <div class="hud-score-value" data-ref="scoreValue">0</div>
+                <div class="hud-chain-badge" data-ref="chainBadge" style="display:none"></div>
+              </div>
             </div>
-            <div class="hud-reagent-strip" data-ref="reagentStrip"></div>
+
+            <div class="hud-center-cluster">
+              <div class="hud-timer-readout" data-ref="timerReadout">1:05</div>
+            </div>
+
+            <div class="hud-right-utilities">
+              <button class="glyph-btn hud-util-btn" data-action="hud-mute" data-ref="muteBtn" aria-label="Toggle Mute">
+                ${hud.soundMuted ? ICON_SOUND_OFF : ICON_SOUND_ON}
+              </button>
+              <button class="glyph-btn hud-util-btn" data-action="hud-pause" aria-label="Pause">${ICON_PAUSE}</button>
+            </div>
           </div>
 
-          <div class="hud-center-cluster">
-            <div class="hud-timer-readout" data-ref="timerReadout">1:05</div>
-            <div class="hud-boss-bar-wrap" data-ref="bossWrap" style="display:none">
+          <!-- ROW 2: Sculpted Boss Bar ONLY when boss active, centered cleanly below Row 1 -->
+          <div class="hud-boss-bar-wrap" data-ref="bossWrap" style="display:none">
+            <div class="hud-boss-head">
               <div class="hud-boss-name" data-ref="bossName"></div>
-              <div class="hud-boss-track"><div class="hud-boss-fill" data-ref="bossFill" style="width:100%"></div></div>
-              <div class="hud-boss-phase" data-ref="bossPhase"></div>
+              <div class="hud-boss-hp" data-ref="bossHpText"></div>
             </div>
+            <div class="hud-boss-track">
+              <div class="hud-boss-fill" data-ref="bossFill" style="width:100%"></div>
+              <span class="hud-boss-tick" style="left:33.3%"></span>
+              <span class="hud-boss-tick" style="left:66.6%"></span>
+            </div>
+            <div class="hud-boss-phase" data-ref="bossPhase"></div>
           </div>
 
-          <div class="hud-right-utilities">
-            <button class="glyph-btn" data-action="hud-mute" data-ref="muteBtn" aria-label="Toggle Mute">
-              ${hud.soundMuted ? ICON_SOUND_OFF : ICON_SOUND_ON}
-            </button>
-            <button class="glyph-btn" data-action="hud-pause" aria-label="Pause">${ICON_PAUSE}</button>
-          </div>
+          <div class="hud-reagent-strip" data-ref="reagentStrip"></div>
         </div>
 
         <div class="hud-bottom">
@@ -294,8 +325,10 @@ export class UIManager {
           </div>
 
           <div class="hud-pearl-dock">
-            <div class="pearl-orbs-row" data-ref="pearlRow"></div>
-            <div class="hud-pearl-caption">TAP • SURFACTANT PEARL</div>
+            <div class="pearl-tray">
+              <div class="pearl-orbs-row" data-ref="pearlRow"></div>
+            </div>
+            <div class="hud-pearl-caption">PEARL</div>
           </div>
         </div>
       </div>
@@ -311,6 +344,7 @@ export class UIManager {
       timerReadout: q('timerReadout'),
       bossWrap: q('bossWrap'),
       bossName: q('bossName'),
+      bossHpText: q('bossHpText'),
       bossFill: q('bossFill'),
       bossPhase: q('bossPhase'),
       onboardingPill: q('onboardingPill'),
@@ -337,12 +371,17 @@ export class UIManager {
       r.vignette.style.opacity = hud.rimDanger > 0.25 ? ((hud.rimDanger - 0.25) / 0.75).toFixed(2) : '0';
     }
     if (r.chamberLabel) {
-      r.chamberLabel.textContent =
-        hud.mode === 'endless'
-          ? `ASCENSION WAVE ${hud.endlessWave}`
-          : hud.mode === 'daily'
-            ? `DAILY • ${hud.chamber.name}`
-            : `ACT ${hud.act.number} • ${hud.chamber.name}`;
+      const labelKey = `${hud.mode}|${hud.act.number}|${hud.chamber.chamberInAct}|${hud.chamber.name}|${hud.endlessWave}`;
+      if (r.chamberLabel.dataset.key !== labelKey) {
+        r.chamberLabel.dataset.key = labelKey;
+        if (hud.mode === 'endless') {
+          r.chamberLabel.innerHTML = `WAVE ${hud.endlessWave}`;
+        } else if (hud.mode === 'daily') {
+          r.chamberLabel.innerHTML = `DAILY<span class="hud-chamber-sub"> • ${escapeHtml(hud.chamber.name)}</span>`;
+        } else {
+          r.chamberLabel.innerHTML = `ACT ${hud.act.number}-${hud.chamber.chamberInAct}<span class="hud-chamber-sub"> • ${escapeHtml(hud.chamber.name)}</span>`;
+        }
+      }
     }
     if (r.scoreValue) {
       r.scoreValue.textContent = hud.score.toLocaleString();
@@ -351,7 +390,7 @@ export class UIManager {
       if (hud.chain >= 2) {
         const mult = Math.pow(2, Math.min(3, hud.chain - 1));
         r.chainBadge.style.display = 'inline-flex';
-        r.chainBadge.textContent = `${mult}× CHAIN`;
+        r.chainBadge.textContent = `${mult}×`;
       } else {
         r.chainBadge.style.display = 'none';
       }
@@ -363,7 +402,7 @@ export class UIManager {
         r.reagentStrip.innerHTML = hud.activeReagents
           .map((id) => {
             const def = getReagentById(id);
-            return `<span class="hud-reagent-chip" style="border-left-color:${def.accentHex}">${def.iconSymbol} ${escapeHtml(def.name)}</span>`;
+            return `<span class="hud-reagent-chip" style="border-left-color:${def.accentHex};color:${def.accentHex}">${renderReagentSvg(def.id, 15, 'hud-reagent-svg')}<span class="hud-reagent-chip-name">${escapeHtml(def.name)}</span></span>`;
           })
           .join('');
       }
@@ -371,11 +410,12 @@ export class UIManager {
     if (r.timerReadout) {
       r.timerReadout.textContent = formatClock(hud.timeRemaining);
     }
-    if (r.bossWrap && r.bossName && r.bossFill && r.bossPhase) {
+    if (r.bossWrap && r.bossName && r.bossHpText && r.bossFill && r.bossPhase) {
       if (hud.boss) {
         r.bossWrap.style.display = 'flex';
         r.bossName.textContent = hud.boss.name;
         const pct = Math.max(0, Math.min(100, (hud.boss.hp / Math.max(1, hud.boss.maxHp)) * 100));
+        r.bossHpText.textContent = `${Math.ceil(pct)}%`;
         r.bossFill.style.width = `${pct.toFixed(1)}%`;
         r.bossPhase.textContent = `PHASE ${hud.boss.phase}/3 • ${hud.boss.phaseLabel}`;
       } else {
@@ -398,12 +438,12 @@ export class UIManager {
         let html = '';
         for (let i = 0; i < hud.maxPearls; i++) {
           if (i < hud.pearls) {
-            html += `<div class="pearl-orb ready"></div>`;
+            html += `<div class="pearl-socket ready"><div class="pearl-orb ready"></div></div>`;
           } else if (i === hud.pearls) {
             const pct = Math.round(hud.pearlCharge * 100);
-            html += `<div class="pearl-orb"><div class="pearl-orb-charge" style="height:${pct}%"></div></div>`;
+            html += `<div class="pearl-socket charging"><div class="pearl-orb"><div class="pearl-orb-charge" style="height:${pct}%"></div></div></div>`;
           } else {
-            html += `<div class="pearl-orb"></div>`;
+            html += `<div class="pearl-socket"><div class="pearl-orb empty"></div></div>`;
           }
         }
         r.pearlRow.innerHTML = html;
@@ -423,7 +463,7 @@ export class UIManager {
 
     const actTabsHtml = ACTS.map((a) => {
       const isSelected = a.id === activeAct.id;
-      return `<button class="act-tab ${isSelected ? 'active' : ''}" data-act="${a.id}">ACT ${a.number}</button>`;
+      return `<button class="act-tab ${isSelected ? 'active' : ''}" style="--act-accent:${a.accentHex}" data-act="${a.id}">ACT ${a.number}</button>`;
     }).join('');
 
     const chambersHtml = actChambers
@@ -438,18 +478,24 @@ export class UIManager {
         return `
           <button
             class="chamber-plate ${bossDef ? 'boss-plate' : ''} ${unlocked ? '' : 'locked'}"
+            style="--act-accent:${bossDef ? '#ff7096' : activeAct.accentHex}"
             data-chamber="${ch.id}"
             ${unlocked ? '' : 'disabled'}
           >
-            <div class="chamber-plate-top">
-              <span class="chamber-index">${bossDef ? `BOSS • CHAMBER ${ch.index}` : `CHAMBER ${ch.index} • ${ch.frameShape.toUpperCase()}`}</span>
-              <span class="star-row">${starIcons}</span>
+            <div class="chamber-sigil-well ${bossDef ? 'boss' : ''}">
+              ${renderFrameShapeSvg(ch.frameShape, Boolean(bossDef))}
             </div>
-            <div class="chamber-name">${escapeHtml(ch.name)}</div>
-            <div class="chamber-desc">${escapeHtml(ch.subtitle)}</div>
-            <div class="chamber-meta">
-              <span>${rec?.bestScore ? `BEST ${rec.bestScore.toLocaleString()}` : `PAR ${ch.parScore.toLocaleString()}`}</span>
-              <span>${unlocked ? `+${ch.essenceReward} ✦` : 'LOCKED'}</span>
+            <div class="chamber-plate-body">
+              <div class="chamber-plate-top">
+                <span class="chamber-index">${bossDef ? `BOSS • ${ch.index}` : `CH ${ch.index} • ${ch.frameShape.toUpperCase()}`}</span>
+                <span class="star-row">${starIcons}</span>
+              </div>
+              <div class="chamber-name">${escapeHtml(ch.name)}</div>
+              <div class="chamber-desc">${escapeHtml(ch.subtitle)}</div>
+              <div class="chamber-meta">
+                <span>${rec?.bestScore ? `BEST ${rec.bestScore.toLocaleString()}` : `PAR ${ch.parScore.toLocaleString()}`}</span>
+                <span class="chamber-essence">${unlocked ? `+${ch.essenceReward} ✦` : 'LOCKED'}</span>
+              </div>
             </div>
           </button>
         `;
@@ -461,15 +507,15 @@ export class UIManager {
         <div class="overlay-sheet">
           <div class="overlay-header">
             <div class="overlay-title-group">
-              <span class="overlay-kicker">BRASS CHAMBER ATLAS • ★ ${totalStars} / 75 MASTERY</span>
-              <h2 class="overlay-title">ACT ${activeAct.number} — ${escapeHtml(activeAct.name)}</h2>
+              <span class="overlay-kicker">CHAMBER ATLAS • ★ ${totalStars} / 75</span>
+              <h2 class="overlay-title">ACT ${activeAct.number} • ${escapeHtml(activeAct.name)}</h2>
             </div>
-            <button class="blade-btn blade-secondary" data-action="close">BACK</button>
+            <button class="blade-btn blade-secondary blade-compact" data-action="close">BACK</button>
           </div>
 
-          <div class="act-tab-row">${actTabsHtml}</div>
+          <div class="act-tab-row" role="tablist" aria-label="Campaign Acts">${actTabsHtml}</div>
 
-          <div class="act-banner" style="border-left-color:${activeAct.accentHex}">
+          <div class="act-banner" style="--act-accent:${activeAct.accentHex}">
             <span class="act-banner-sub">${escapeHtml(activeAct.subtitle)}</span>
             <span class="act-banner-twist">${escapeHtml(activeAct.twistLabel)}</span>
           </div>
@@ -519,14 +565,25 @@ export class UIManager {
       .map((id) => {
         const def = getReagentById(id);
         return `
-          <button class="reagent-card" style="--accent:${def.accentHex}" data-reagent="${def.id}">
+          <button class="reagent-card rarity-${def.rarity}" style="--accent:${def.accentHex}" data-reagent="${def.id}">
+            <div class="reagent-filigree" aria-hidden="true"></div>
             <div class="reagent-card-top">
-              <span class="reagent-symbol">${def.iconSymbol}</span>
-              <span class="reagent-tag">${escapeHtml(def.tag)}</span>
+              <div class="reagent-medallion">
+                <div class="reagent-medallion-ring">
+                  ${renderReagentSvg(def.id, 34)}
+                </div>
+              </div>
+              <div class="reagent-head-meta">
+                <span class="reagent-rarity-badge">${def.rarity.toUpperCase()}</span>
+                <span class="reagent-tag">${escapeHtml(def.tag)}</span>
+              </div>
             </div>
             <div class="reagent-name">${escapeHtml(def.name)}</div>
             <div class="reagent-summary">${escapeHtml(def.summary)}</div>
-            <div class="reagent-rarity">${def.rarity.toUpperCase()} REAGENT • TAP TO INFUSE</div>
+            <div class="reagent-cta-strip">
+              <span>INFUSE OPTICAL LAW</span>
+              <span class="reagent-cta-arrow">✦</span>
+            </div>
           </button>
         `;
       })
@@ -534,14 +591,16 @@ export class UIManager {
 
     this.screenContainer.innerHTML = `
       <div class="overlay-backdrop">
-        <div class="overlay-sheet">
+        <div class="overlay-sheet draft-sheet">
           <div class="overlay-header">
             <div class="overlay-title-group">
               <span class="overlay-kicker">ALCHEMICAL REAGENT DRAFT</span>
               <h2 class="overlay-title">INFUSE ONE OPTICAL LAW</h2>
             </div>
           </div>
-          <div class="draft-grid">${cardsHtml}</div>
+          <div class="overlay-scroll">
+            <div class="draft-grid">${cardsHtml}</div>
+          </div>
         </div>
       </div>
     `;
@@ -560,12 +619,15 @@ export class UIManager {
     const bossesHtml = Object.values(BOSSES)
       .map(
         (b) => `
-          <div class="codex-entry" style="--accent:#ff7096">
-            <div class="codex-entry-head">
-              <span>${escapeHtml(b.name)}</span>
-              <span>${b.maxHp} HP</span>
+          <div class="codex-entry codex-boss-entry" style="--accent:#ff7096">
+            <div class="codex-sigil-badge boss">${renderBossSvg(b.id, 24)}</div>
+            <div class="codex-entry-body">
+              <div class="codex-entry-head">
+                <span>${escapeHtml(b.name)}</span>
+                <span class="codex-entry-tag">${b.maxHp} HP</span>
+              </div>
+              <div class="codex-entry-desc">${escapeHtml(b.title)} — ${b.phases.map((p) => p.label).join(' → ')}</div>
             </div>
-            <div>${escapeHtml(b.title)} — ${b.phases.map((p) => p.label).join(' → ')}</div>
           </div>
         `
       )
@@ -574,11 +636,14 @@ export class UIManager {
     const reagentsHtml = REAGENTS.map(
       (r) => `
         <div class="codex-entry" style="--accent:${r.accentHex}">
-          <div class="codex-entry-head">
-            <span>${r.iconSymbol} ${escapeHtml(r.name)}</span>
-            <span style="color:${r.accentHex}">${escapeHtml(r.tag)}</span>
+          <div class="codex-sigil-badge">${renderReagentSvg(r.id, 22)}</div>
+          <div class="codex-entry-body">
+            <div class="codex-entry-head">
+              <span>${escapeHtml(r.name)}</span>
+              <span class="codex-entry-tag" style="color:${r.accentHex}">${escapeHtml(r.tag)}</span>
+            </div>
+            <div class="codex-entry-desc">${escapeHtml(r.summary)}</div>
           </div>
-          <div>${escapeHtml(r.summary)}</div>
         </div>
       `
     ).join('');
@@ -591,16 +656,20 @@ export class UIManager {
               <span class="overlay-kicker">VISUAL FIELD GUIDE</span>
               <h2 class="overlay-title">COLOR IS PHYSICS</h2>
             </div>
-            <button class="blade-btn blade-secondary" data-action="close">CLOSE</button>
+            <button class="blade-btn blade-secondary blade-compact" data-action="close">CLOSE</button>
           </div>
 
           <div class="overlay-scroll">
             <div class="spectrum-bar-wrap">
               <div class="spectrum-bar" aria-label="Optical Film Thickness Spectrum"></div>
               <div class="spectrum-legend">
-                <div class="spectrum-item" style="--swatch:#483c63">
+                <div class="spectrum-item" style="--swatch:#5d4685">
                   <strong>&lt; 20nm • NEWTON BLACK</strong>
                   Lethal void! Expanding rim shreds enemies — never let it touch the copper ring.
+                </div>
+                <div class="spectrum-item" style="--swatch:#b97aff">
+                  <strong>1.8s • METASTABLE FLASH</strong>
+                  Crackling violet warning right before Snap-Pop — lure foes in or slash shut early.
                 </div>
                 <div class="spectrum-item" style="--swatch:#e2ecff">
                   <strong>20–180nm • SILVER</strong>
@@ -623,39 +692,28 @@ export class UIManager {
 
             <div class="gesture-grid">
               <div class="gesture-panel">
-                <svg viewBox="0 0 120 44" width="120" height="44" aria-hidden="true">
-                  <path d="M12 30 Q 45 8 98 22" fill="none" stroke="#f5c97a" stroke-width="3.5" stroke-linecap="round"/>
-                  <polygon points="104,23 93,16 95,28" fill="#ffe5a3"/>
-                  <circle cx="14" cy="30" r="5" fill="#181224" stroke="#ffffff" stroke-width="2"/>
-                </svg>
+                <div class="gesture-diagram-frame">${GESTURE_SVG_DRAG}</div>
                 <h3>1. DRAG TO CARVE</h3>
                 <p>Glide one thumb to plow a Gold wave ahead (pushing enemies) while draining a Newton Black trap behind.</p>
               </div>
 
               <div class="gesture-panel">
-                <svg viewBox="0 0 120 44" width="120" height="44" aria-hidden="true">
-                  <circle cx="60" cy="22" r="14" fill="#07050c" stroke="#ffffff" stroke-width="2.2" stroke-dasharray="4 3"/>
-                  <line x1="22" y1="36" x2="98" y2="8" stroke="#ffbe6b" stroke-width="3.5" stroke-linecap="round"/>
-                </svg>
+                <div class="gesture-diagram-frame">${GESTURE_SVG_STITCH}</div>
                 <h3>2. SLASH TO STITCH</h3>
                 <p>Swipe swiftly right across any open black hole to weld it shut in copper before it reaches the ring.</p>
               </div>
 
               <div class="gesture-panel">
-                <svg viewBox="0 0 120 44" width="120" height="44" aria-hidden="true">
-                  <circle cx="60" cy="22" r="6" fill="#ff9ef0"/>
-                  <circle cx="60" cy="22" r="14" fill="none" stroke="#6be4ff" stroke-width="2"/>
-                  <circle cx="60" cy="22" r="20" fill="none" stroke="#ffd166" stroke-width="1.5" stroke-dasharray="3 3"/>
-                </svg>
+                <div class="gesture-diagram-frame">${GESTURE_SVG_PEARL}</div>
                 <h3>3. TAP FOR PEARL</h3>
                 <p>Short-tap anywhere to burst a rainbow Marangoni Pearl: heals thin film, pushes enemies &amp; cracks Prism Shields.</p>
               </div>
             </div>
 
-            <h3 style="margin:4px 0 0;font-family:var(--font-serif);letter-spacing:0.12em;color:var(--gold-bright)">FIVE CATHEDRAL BOSSES</h3>
+            <h3 class="codex-section-heading">FIVE CATHEDRAL BOSSES</h3>
             <div class="codex-list-grid">${bossesHtml}</div>
 
-            <h3 style="margin:6px 0 0;font-family:var(--font-serif);letter-spacing:0.12em;color:var(--gold-bright)">24 ALCHEMICAL REAGENTS</h3>
+            <h3 class="codex-section-heading">24 ALCHEMICAL REAGENTS</h3>
             <div class="codex-list-grid">${reagentsHtml}</div>
           </div>
         </div>
@@ -665,50 +723,80 @@ export class UIManager {
     this.bindAction('close', () => this.controller.closeOverlay());
   }
 
-  // ---------- 6. ATELIER THEMES GALLERY (LIVE 3D PREVIEW!) ----------
+  // ---------- 6. ATELIER THEMES GALLERY (UNOBSTRUCTED LIVE 3D SHOWCASE!) ----------
 
   private renderAtelier(): void {
     const save = this.controller.getSave();
-    const platesHtml = Object.values(THEMES)
+    const activeThemeId = this.controller.getActiveAtelierThemeId();
+    const activeTheme = THEMES[activeThemeId];
+    const unlocked = save.unlockedThemes.includes(activeTheme.id);
+    const equipped = save.activeTheme === activeTheme.id;
+    const canAfford = save.essences >= activeTheme.unlockCost;
+
+    const ctaLabel = equipped
+      ? 'EQUIPPED'
+      : unlocked
+        ? 'EQUIP'
+        : canAfford
+          ? `UNLOCK • ${activeTheme.unlockCost} ✦`
+          : `NEEDS ${activeTheme.unlockCost} ✦`;
+
+    const swatchTabsHtml = Object.values(THEMES)
       .map((theme) => {
-        const unlocked = save.unlockedThemes.includes(theme.id);
-        const equipped = save.activeTheme === theme.id;
-        const canAfford = save.essences >= theme.unlockCost;
-        const actionLabel = equipped
-          ? 'EQUIPPED'
-          : unlocked
-            ? 'EQUIP THEME'
-            : canAfford
-              ? `UNLOCK • ${theme.unlockCost} ✦`
-              : `NEEDS ${theme.unlockCost} ✦`;
+        const isSelected = theme.id === activeTheme.id;
+        const isEquipped = save.activeTheme === theme.id;
+        const isUnlocked = save.unlockedThemes.includes(theme.id);
+        const statusMark = isEquipped
+          ? '<span class="swatch-badge equipped" aria-label="Equipped">✦</span>'
+          : !isUnlocked
+            ? '<span class="swatch-badge locked" aria-label="Locked"></span>'
+            : '';
         return `
-          <div class="theme-plate ${equipped ? 'active' : ''}" style="--bezel:${theme.bezelColor}" data-preview="${theme.id}">
-            <div class="theme-name">${escapeHtml(theme.name)}</div>
-            <div class="theme-tagline">${escapeHtml(theme.tagline)}</div>
-            <div class="theme-action-row">
-              <button class="blade-btn blade-secondary" style="min-height:38px;padding:6px 14px;font-size:13px" data-theme-preview="${theme.id}">PREVIEW</button>
-              <button class="blade-btn" style="min-height:38px;padding:6px 14px;font-size:13px" data-theme-select="${theme.id}" ${!unlocked && !canAfford ? 'disabled' : ''}>
-                ${actionLabel}
-              </button>
-            </div>
-          </div>
+          <button
+            class="atelier-swatch-tab ${isSelected ? 'selected' : ''} ${isEquipped ? 'equipped' : ''}"
+            style="--swatch-color:${theme.bezelColor};--swatch-glow:${theme.rimLightColor}"
+            data-theme-preview="${theme.id}"
+          >
+            <span class="atelier-swatch-orb swatch-${theme.id}">
+              ${statusMark}
+            </span>
+            <span class="atelier-swatch-label">${THEME_SHORT_LABELS[theme.id]}</span>
+          </button>
         `;
       })
       .join('');
 
     this.screenContainer.innerHTML = `
-      <div class="overlay-backdrop atelier-transparent">
-        <div class="overlay-sheet" style="max-height:none">
-          <div class="overlay-header">
-            <div class="overlay-title-group">
-              <span class="overlay-kicker">ATELIER GALLERY • ✦ ${save.essences.toLocaleString()} ESSENCE</span>
-              <h2 class="overlay-title">LIVE 3D FRAME MATERIALS</h2>
-            </div>
-            <button class="blade-btn blade-secondary" data-action="close">DONE</button>
+      <div class="atelier-stage">
+        <div class="atelier-topbar">
+          <div class="atelier-top-left">
+            <h2 class="atelier-title">ATELIER</h2>
+            <span class="atelier-essence">✦ ${save.essences.toLocaleString()}</span>
           </div>
+          <button class="blade-btn blade-secondary blade-compact" data-action="close">DONE</button>
         </div>
 
-        <div class="theme-dock-grid">${platesHtml}</div>
+        <!-- Open ~65% transparent showcase window: touch/ripple the live 3D ring unobstructed! -->
+        <div class="atelier-showcase-window" aria-hidden="true"></div>
+
+        <div class="atelier-bottom-dock" style="--bezel:${activeTheme.bezelColor}">
+          <div class="atelier-swatch-strip" role="tablist" aria-label="Atelier Frame Materials">
+            ${swatchTabsHtml}
+          </div>
+          <div class="atelier-active-bar">
+            <div class="atelier-active-info">
+              <div class="atelier-active-name">${escapeHtml(activeTheme.name)}</div>
+              <div class="atelier-active-tagline">${escapeHtml(activeTheme.tagline)}</div>
+            </div>
+            <button
+              class="blade-btn atelier-cta-btn ${equipped ? 'blade-secondary' : ''}"
+              data-theme-select="${activeTheme.id}"
+              ${equipped || (!unlocked && !canAfford) ? 'disabled' : ''}
+            >
+              ${ctaLabel}
+            </button>
+          </div>
+        </div>
       </div>
     `;
 
@@ -717,7 +805,9 @@ export class UIManager {
     this.screenContainer.querySelectorAll<HTMLElement>('[data-theme-preview]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.themePreview as ThemeId;
-        if (id) this.controller.previewTheme(id);
+        if (id) {
+          this.controller.previewTheme(id);
+        }
       });
     });
 
@@ -752,7 +842,7 @@ export class UIManager {
               <span class="overlay-kicker">ATELIER CALIBRATION • ${hud.fps} FPS (${hud.qualityTier.toUpperCase()})</span>
               <h2 class="overlay-title">SETTINGS</h2>
             </div>
-            <button class="blade-btn blade-secondary" data-action="close">CLOSE</button>
+            <button class="blade-btn blade-secondary blade-compact" data-action="close">CLOSE</button>
           </div>
 
           <div class="overlay-scroll">
@@ -853,7 +943,7 @@ export class UIManager {
     this.screenContainer.innerHTML = `
       <div class="overlay-backdrop">
         <div class="ceremony-panel">
-          <div class="overlay-kicker">ACT ${hud.act.number} • ${escapeHtml(hud.chamber.name)}</div>
+          <div class="overlay-kicker">ACT ${hud.act.number}-${hud.chamber.chamberInAct} • ${escapeHtml(hud.chamber.name)}</div>
           <h2 class="overlay-title">MEMBRANE SUSPENDED</h2>
           <div class="ceremony-actions">
             <button class="blade-btn hero-primary" data-action="resume">RESUME</button>

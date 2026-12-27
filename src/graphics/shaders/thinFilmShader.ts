@@ -29,23 +29,23 @@ float computeHeight(vec2 arenaPos, out float rawWave) {
 
   // Taper capillary waves to zero at the copper bezel meniscus boundary
   float edgeDamp = 1.0 - smoothstep(0.82, 1.02, r);
-  float waveY = rawWave * 0.28 * edgeDamp;
+  float waveY = rawWave * 0.30 * edgeDamp;
 
   // Subtle living ambient capillary micro-breath
   float breath = (
-    sin(arenaPos.x * 5.2 + uTime * 1.45) * cos(arenaPos.y * 4.8 - uTime * 1.15) * 0.014 +
+    sin(arenaPos.x * 5.2 + uTime * 1.45) * cos(arenaPos.y * 4.8 - uTime * 1.15) * 0.015 +
     sin((arenaPos.x - arenaPos.y) * 7.5 + uTime * 2.1) * 0.008
   ) * edgeDamp;
 
   // Concentric surface tension sag + upturned meniscus curl against the copper rim
-  float sag = -0.055 * (1.0 - clamp(r2, 0.0, 1.0));
-  float rimCurl = smoothstep(0.84, 1.01, r) * 0.045;
+  float sag = -0.065 * (1.0 - clamp(r2, 0.0, 1.0));
+  float rimCurl = smoothstep(0.84, 1.01, r) * 0.048;
 
-  // True 3D hyperbolic catenoid saddle: matches chamber_catenoid.glb (0.115 * R * cos(2*theta))
+  // True 3D hyperbolic catenoid saddle: matches chamber_catenoid.glb (0.145 * R * cos(2*theta))
   float saddleBase = (arenaPos.x * arenaPos.x - arenaPos.y * arenaPos.y);
   float rimSaddle = mix(
-    uCatenoidCurvature * 0.42 * (1.0 - smoothstep(0.60, 0.98, r)),
-    0.115 * uArenaRadius + max(0.0, uCatenoidCurvature - 0.34) * 0.35 * (1.0 - r2 * 0.4),
+    uCatenoidCurvature * 0.52 * (1.0 - smoothstep(0.58, 0.98, r)),
+    0.145 * uArenaRadius + max(0.0, uCatenoidCurvature - 0.34) * 0.38 * (1.0 - r2 * 0.35),
     uIsCatenoidFrame
   );
   float catenoidY = saddleBase * rimSaddle;
@@ -71,7 +71,7 @@ void main() {
   vWaveHeight = rawWave;
 
   // Analytic finite-difference 3D surface normal
-  float eps = 0.024;
+  float eps = 0.022;
   float dummy = 0.0;
   float hR = computeHeight(arenaPos + vec2(eps, 0.0), dummy);
   float hL = computeHeight(arenaPos - vec2(eps, 0.0), dummy);
@@ -114,7 +114,7 @@ varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying float vWaveHeight;
 
-// Lightweight GPU curl-inspired shimmer noise (no texture lookups, mobile-fast)
+// Lightweight GPU curl-inspired shimmer noise (mobile-fast, zero extra texture reads)
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
   p += dot(p, p + 45.32);
@@ -133,10 +133,10 @@ float vnoise(vec2 p) {
 }
 
 vec2 curlShimmer(vec2 p, float t) {
-  float e = 0.05;
-  float n1 = vnoise(p * 4.5 + vec2(t * 0.28, -t * 0.22));
-  float n2 = vnoise(p * 4.5 + vec2(e, 0.0) + vec2(t * 0.28, -t * 0.22));
-  float n3 = vnoise(p * 4.5 + vec2(0.0, e) + vec2(t * 0.28, -t * 0.22));
+  float e = 0.045;
+  float n1 = vnoise(p * 3.8 + vec2(t * 0.24, -t * 0.19));
+  float n2 = vnoise(p * 3.8 + vec2(e, 0.0) + vec2(t * 0.24, -t * 0.19));
+  float n3 = vnoise(p * 3.8 + vec2(0.0, e) + vec2(t * 0.24, -t * 0.19));
   return vec2(n3 - n1, -(n2 - n1)) / e;
 }
 
@@ -157,61 +157,80 @@ float frameSignedDist(vec2 p, int shape) {
   return length(p) - 1.006;
 }
 
-// Physically-based Airy / Newton thin-film interference RGB for nanometer thickness dNm
-vec3 newtonInterferenceColor(float dNm, float cosThetaView) {
-  // Snell's law in soap water (n = 1.333)
+// Physically-based Darkroom Optical Thin-Film Interference (Linear HDR RGB)
+// Calibrated to crest_newton_black.png: deep obsidian velvet substrate + rich jewel ribbons!
+vec3 newtonInterferenceColor(float dNm, float cosThetaView, float fresnelSchlick) {
+  // Snell's law in aqueous soap film (n = 1.333)
   float nFilm = 1.333;
   float sin2Theta = max(0.0, 1.0 - cosThetaView * cosThetaView);
-  float cosThetaT = sqrt(max(0.05, 1.0 - sin2Theta / (nFilm * nFilm)));
+  float cosThetaT = sqrt(max(0.08, 1.0 - sin2Theta / (nFilm * nFilm)));
 
-  // Optical Path Difference: 2 * n * d * cos(theta_t)
+  // True Optical Path Difference: 2 * n * d * cos(theta_t)
   float opd = 2.0 * nFilm * max(0.0, dNm) * cosThetaT + uSpectralShift;
 
-  // Airy reflection intensity with half-wave phase shift at front air-soap interface:
-  // R(lambda) = sin^2(pi * opd / lambda)
+  // Airy reflection intensity with half-wave phase shift at front air-soap interface
   vec3 lambda = vec3(632.0, 535.0, 456.0);
   vec3 phase = (3.14159265 * opd) / lambda;
   vec3 s = sin(phase);
   vec3 airy = s * s;
 
-  // Calibrated gameplay band palette so 4 optical regimes read in <100ms:
-  //   < 20nm   : Pitch-black Newton Black void
-  //   20..175  : Luminous trembling silver-cyan
-  //   175..445 : Molten Gold -> Electric Magenta high-tension crests
-  //   > 445    : Deep luminous Emerald / Teal safe damping ground
-  vec3 cBlack   = vec3(0.015, 0.012, 0.025);
-  vec3 cSilver  = vec3(0.84, 0.91, 1.00);
-  vec3 cGold    = vec3(1.00, 0.78, 0.24);
-  vec3 cMagenta = vec3(0.96, 0.26, 0.78);
-  vec3 cEmerald = vec3(0.10, 0.84, 0.62);
-  vec3 cDeepTeal= vec3(0.06, 0.48, 0.56);
+  // Deep obsidian darkroom velvet base (#040308 linear)
+  vec3 cObsidian = vec3(0.0045, 0.0032, 0.0115);
+
+  // Calibrated LINEAR jewel palette (encodes cleanly through ACES + sRGB to exact Codex bands!):
+  //   < 20nm    : NEWTON BLACK (#020106) pitch black abyssal void
+  //   20..160nm : SILVER liquid-mercury blue-silver warning sheen (max sRGB luma ~0.72)
+  //   160..320nm: GOLD molten amber-gold (#f4a836 / #ffd269)
+  //   320..460nm: MAGENTA deep electric royal magenta-violet (#d938b8 / #8f3aff)
+  //   > 460nm   : EMERALD deep jewel sapphire-emerald (#0c8c72 / #14b892) — NEVER pastel mint!
+  vec3 cBlack       = vec3(0.0012, 0.0006, 0.0032);
+  vec3 cSilverLow   = vec3(0.24, 0.31, 0.44);
+  vec3 cSilverHigh  = vec3(0.42, 0.48, 0.56);
+  vec3 cAmberGold   = vec3(0.86, 0.38, 0.038);
+  vec3 cMoltenGold  = vec3(0.98, 0.60, 0.115);
+  vec3 cMagenta     = vec3(0.68, 0.036, 0.46);
+  vec3 cRoyalViolet = vec3(0.27, 0.042, 0.88);
+  vec3 cEmerald     = vec3(0.010, 0.36, 0.23);
+  vec3 cSapphire    = vec3(0.005, 0.19, 0.24);
 
   vec3 band = cBlack;
-  if (dNm < 22.0) {
-    band = mix(cBlack, cSilver * 0.45, smoothstep(8.0, 22.0, dNm));
-  } else if (dNm < 180.0) {
-    float t = smoothstep(22.0, 180.0, dNm);
-    band = mix(cSilver, cGold, smoothstep(0.68, 1.0, t));
-  } else if (dNm < 340.0) {
-    float t = smoothstep(180.0, 340.0, dNm);
-    band = mix(cGold, cMagenta, t);
-  } else if (dNm < 465.0) {
-    float t = smoothstep(340.0, 465.0, dNm);
-    band = mix(cMagenta, cEmerald, t);
+  if (dNm < 20.0) {
+    band = mix(cBlack, cSilverLow * 0.25, smoothstep(12.0, 20.0, dNm));
+  } else if (dNm < 160.0) {
+    float t = smoothstep(20.0, 160.0, dNm);
+    band = mix(cSilverLow, cSilverHigh, smoothstep(0.0, 0.72, t));
+    band = mix(band, cAmberGold * 0.85, smoothstep(0.76, 1.0, t));
+  } else if (dNm < 320.0) {
+    float t = smoothstep(160.0, 320.0, dNm);
+    vec3 goldCurve = mix(cAmberGold, cMoltenGold, sin(t * 3.14159265) * 0.85);
+    band = mix(goldCurve, cMagenta, smoothstep(0.68, 1.0, t));
+  } else if (dNm < 460.0) {
+    float t = smoothstep(320.0, 460.0, dNm);
+    vec3 magVio = mix(cMagenta, cRoyalViolet, smoothstep(0.22, 0.78, t));
+    band = mix(magVio, cEmerald, smoothstep(0.78, 1.0, t));
   } else {
-    float t = smoothstep(465.0, 660.0, dNm);
-    band = mix(cEmerald, cDeepTeal, t);
+    float t = smoothstep(460.0, 660.0, dNm);
+    band = mix(cEmerald, cSapphire, t);
   }
 
-  // Fuse real physical Airy interference fringes with the crisp band chromaticity
-  vec3 fused = mix(band, band * 0.52 + airy * 0.85, 0.42);
-  // Enforce true destructive interference blackness below 20nm
-  fused *= smoothstep(6.0, 28.0, dNm);
+  // Modulate jewel band by real Airy destructive/constructive waves so deep darkroom
+  // obsidian valleys weave between vibrant iridescent interference ribbons!
+  float airyLuma = dot(airy, vec3(0.299, 0.587, 0.114));
+  float fringeMod = 0.38 + 0.62 * smoothstep(0.08, 0.92, airyLuma);
+  vec3 tintedAiry = band * (0.62 + 0.52 * airy);
 
-  // Subtle saturation boost per Atelier theme
-  float luma = dot(fused, vec3(0.299, 0.587, 0.114));
-  fused = mix(vec3(luma), fused, uSaturationBoost);
-  return max(vec3(0.0), fused);
+  // Darkroom Fresnel coupling: rich dark obsidian interior with glowing grazing & crest reflections
+  float darkroomReflect = clamp(0.42 + fresnelSchlick * 1.15, 0.42, 1.12);
+  vec3 jewel = mix(cObsidian, tintedAiry * fringeMod, darkroomReflect);
+
+  // Enforce TRUE pitch-black destructive interference below 20nm
+  float newtonCut = smoothstep(10.0, 24.0, dNm);
+  jewel = mix(cBlack, jewel, newtonCut);
+
+  // Crisp saturation control (preserving deep darkroom contrast)
+  float luma = dot(jewel, vec3(0.299, 0.587, 0.114));
+  jewel = mix(vec3(luma), jewel, uSaturationBoost * 1.12);
+  return max(vec3(0.0), jewel);
 }
 
 void main() {
@@ -223,60 +242,73 @@ void main() {
   float thickNm = fluid.r * 700.0;
   float surfactant = fluid.b;
 
-  // Fine-scale GPU curl shimmer on thickness & normal
-  vec2 curl = curlShimmer(vArenaPos * 1.6, uTime);
-  float shimmerNm = (curl.x + curl.y) * 9.5;
-  float effNm = max(0.0, thickNm + shimmerNm * smoothstep(25.0, 110.0, thickNm));
+  // Fine-scale GPU curl shimmer on thickness & normal for swirling oil-on-obsidian ribbons
+  vec2 curl = curlShimmer(vArenaPos * 1.85, uTime);
+  float swirlField = (curl.x * 0.72 + curl.y * 0.68);
+  float shimmerNm = swirlField * 22.0;
+  float effNm = max(0.0, thickNm + shimmerNm * smoothstep(22.0, 95.0, thickNm));
 
-  // Perturb normal slightly for silky liquid-mirror reflections
-  vec3 N = normalize(vNormal + vec3(curl.x * 0.045, 0.0, curl.y * 0.045));
+  // Perturb normal slightly for silky liquid-mirror darkroom reflections
+  vec3 N = normalize(vNormal + vec3(curl.x * 0.055, 0.0, curl.y * 0.055));
   vec3 V = normalize(cameraPosition - vWorldPos);
-  float NdotV = clamp(dot(N, V), 0.05, 1.0);
+  float NdotV = clamp(dot(N, V), 0.06, 1.0);
 
-  // Core Newton thin-film color
-  vec3 filmCol = newtonInterferenceColor(effNm, NdotV);
+  // Realistic Schlick Fresnel reflection (F0 = 0.04 for soap water, grazing boost)
+  float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 4.0);
 
-  // Crisp quantized interferometer topographic contour lines every 72nm for instant depth reading
-  float contourPhase = abs(fract(effNm / 72.0 + 0.5) - 0.5) * 2.0;
-  float contourLine = 1.0 - smoothstep(0.0, 0.095, contourPhase);
-  float contourMask = smoothstep(28.0, 85.0, effNm);
-  filmCol += filmCol * contourLine * 0.24 * contourMask;
-  // Crisp thin silver warning ripple between 22nm and 95nm
-  float silverWarn = smoothstep(20.0, 38.0, effNm) * (1.0 - smoothstep(85.0, 145.0, effNm));
-  float silverPulse = 0.5 + 0.5 * sin(uTime * 9.5 - effNm * 0.18);
-  filmCol += vec3(0.75, 0.88, 1.0) * silverWarn * (0.14 + 0.14 * silverPulse);
+  // Core darkroom Newton thin-film color
+  vec3 filmCol = newtonInterferenceColor(effNm, NdotV, fresnel);
 
-  // Marangoni surfactant pearlescent iridescent sheen
-  vec3 pearlSheen = vec3(
-    0.55 + 0.45 * sin(uTime * 3.0 + vArenaPos.x * 6.0),
-    0.55 + 0.45 * sin(uTime * 3.0 + vArenaPos.y * 6.0 + 2.094),
-    0.55 + 0.45 * sin(uTime * 3.0 - vArenaPos.x * 6.0 + 4.188)
+  // Sculptural capillary wave shading: darkens troughs into glossy velvet, lifts crests
+  float waveShade = clamp(0.84 + vWaveHeight * 0.42, 0.55, 1.22);
+  filmCol *= waveShade;
+
+  // Subtle dark obsidian meniscus depth pocket near center & edges for darkroom richness
+  float radial = length(vArenaPos);
+  float darkPocket = 0.76 + 0.24 * smoothstep(0.18, 0.88, radial);
+  filmCol *= mix(1.0, darkPocket, smoothstep(140.0, 320.0, effNm) * 0.55);
+
+  // Crisp quantized interferometer topographic contour lines every 68nm for instant depth reading
+  float contourPhase = abs(fract(effNm / 68.0 + 0.5) - 0.5) * 2.0;
+  float contourLine = 1.0 - smoothstep(0.0, 0.075, contourPhase);
+  float contourMask = smoothstep(24.0, 80.0, effNm);
+  filmCol += filmCol * contourLine * 0.28 * contourMask;
+
+  // Crisp silver liquid-mercury warning pulse between 20nm and 130nm (capped well below whiteout!)
+  float silverWarn = smoothstep(20.0, 34.0, effNm) * (1.0 - smoothstep(95.0, 155.0, effNm));
+  float silverPulse = 0.5 + 0.5 * sin(uTime * 8.5 - effNm * 0.16);
+  filmCol += vec3(0.14, 0.20, 0.28) * silverWarn * (0.28 + 0.32 * silverPulse);
+
+  // Marangoni surfactant pearlescent jewel swirl (deep saturated rainbow, never milky!)
+  vec3 pearlJewel = vec3(
+    0.50 + 0.50 * sin(uTime * 2.8 + vArenaPos.x * 6.5),
+    0.22 + 0.45 * sin(uTime * 2.8 + vArenaPos.y * 6.5 + 2.094),
+    0.55 + 0.45 * sin(uTime * 2.8 - vArenaPos.x * 6.5 + 4.188)
   );
-  filmCol += pearlSheen * surfactant * 0.42;
+  filmCol += pearlJewel * surfactant * 0.28;
 
-  // Dual HDR studio specular + Fresnel grazing reflections
-  vec3 L1 = normalize(vec3(2.8, 5.4, 3.2));
-  vec3 L2 = normalize(vec3(-3.4, 3.2, -2.8));
+  // Disciplined Dual HDR Studio Specular + Fresnel Grazing Reflection
+  vec3 L1 = normalize(vec3(2.8, 5.6, 3.4));
+  vec3 L2 = normalize(vec3(-3.6, 3.0, -2.6));
   vec3 H1 = normalize(L1 + V);
   vec3 H2 = normalize(L2 + V);
-  float spec1 = pow(max(dot(N, H1), 0.0), 64.0);
-  float spec2 = pow(max(dot(N, H2), 0.0), 36.0);
-  float fresnel = pow(1.0 - NdotV, 3.2);
+  float spec1 = pow(max(dot(N, H1), 0.0), 110.0);
+  float spec2 = pow(max(dot(N, H2), 0.0), 58.0);
 
-  vec3 studioSpec = uKeyLightColor * spec1 * 0.95 + uRimLightColor * spec2 * 0.55;
-  vec3 envReflect = mix(uRimLightColor * 0.35, uKeyLightColor * 0.55, 0.5 + 0.5 * N.x) * fresnel;
+  vec3 studioSpec = uKeyLightColor * spec1 * 0.58 + uRimLightColor * spec2 * 0.34;
+  vec3 envReflect = mix(uRimLightColor * 0.18, uKeyLightColor * 0.24, 0.5 + 0.5 * N.x) * fresnel;
 
-  // Base soap opacity: semi-translucent glossy glass so cathedral caustics peek softly beneath
-  float alpha = mix(0.68, 0.93, clamp(fresnel * 0.75 + smoothstep(60.0, 420.0, effNm) * 0.45, 0.0, 1.0));
+  // Glossy darkroom glass opacity: deep obsidian richness while letting refracted caustics glow beneath
+  float alpha = mix(0.76, 0.94, clamp(fresnel * 0.85 + smoothstep(80.0, 460.0, effNm) * 0.32, 0.0, 1.0));
 
-  // Subtle stylus proximity caustic glint
+  // Subtle golden stylus proximity caustic glint
   if (uTouchPos.z > 0.01) {
     float dTouch = length(vArenaPos - uTouchPos.xy);
-    float glint = exp(-dTouch * dTouch * 55.0) * uTouchPos.z;
-    filmCol += vec3(1.0, 0.92, 0.72) * glint * 0.32;
+    float glint = exp(-dTouch * dTouch * 68.0) * uTouchPos.z;
+    filmCol += vec3(0.88, 0.62, 0.20) * glint * 0.24;
   }
 
-  // Active Newton Black holes & blazing white-hot beaded Taylor-Culick retracting rims
+  // Active Newton Black holes & razor-crisp beaded Taylor-Culick retracting rims
   float voidCut = 0.0;
   vec3 rimEmission = vec3(0.0);
   for (int i = 0; i < 6; i++) {
@@ -290,47 +322,59 @@ void main() {
     float r = max(0.015, h.z);
 
     if (h.w > 1.5) {
-      // RUPTURED NEWTON BLACK HOLE: razor-sharp void interior + blazing beaded rim
-      float inside = 1.0 - smoothstep(r - 0.014, r + 0.004, d);
+      // RUPTURED NEWTON BLACK HOLE: TRUE pitch-black (#020106) void interior + razor-thin beaded rim!
+      float inside = 1.0 - smoothstep(r - 0.010, r + 0.004, d);
       voidCut = max(voidCut, inside);
 
-      // Taylor-Culick capillary beading instability around the retracting rim!
-      float beads = 0.78 + 0.22 * sin(ang * 22.0 + uTime * 16.0) * cos(ang * 13.0 - uTime * 11.0);
-      float rimBand = exp(-pow((d - (r + 0.016)) / 0.024, 2.0));
-      float outerCorona = exp(-pow((d - (r + 0.042)) / 0.048, 2.0));
-      rimEmission += vec3(2.35, 2.25, 2.60) * rimBand * beads;
-      rimEmission += vec3(0.65, 0.92, 1.45) * outerCorona * 0.55;
+      // High-contrast razor-crisp silver-white & violet beaded Taylor-Culick ring (~0.016 width!)
+      float beads = 0.68 + 0.32 * sin(ang * 24.0 + uTime * 15.0) * cos(ang * 13.0 - uTime * 10.0);
+      float rimBand = exp(-pow((d - (r + 0.009)) / 0.015, 2.0));
+      float violetEdge = exp(-pow((d - (r + 0.022)) / 0.020, 2.0));
+      rimEmission += vec3(1.18, 1.12, 1.38) * rimBand * beads;
+      rimEmission += vec3(0.46, 0.16, 0.92) * violetEdge * 0.58;
     } else {
-      // METASTABLE FLASH (<20nm about to pop): crackling electric cyan-white warning
-      float inside = 1.0 - smoothstep(r * 0.72, r * 1.05, d);
-      filmCol = mix(filmCol, vec3(0.02, 0.01, 0.04), inside * 0.85);
-      float crackle = 0.55 + 0.45 * sin(ang * 16.0 - uTime * 28.0) * sin(uTime * 34.0);
-      float ring = exp(-pow((d - r) / 0.022, 2.0));
-      rimEmission += vec3(1.1, 1.75, 2.2) * ring * crackle;
+      // METASTABLE FLASH (<20nm about to pop): pitch-black core + thin crackling silver-violet ring
+      float inside = 1.0 - smoothstep(r * 0.78, r * 1.02, d);
+      voidCut = max(voidCut, inside * 0.92);
+      float crackle = 0.55 + 0.45 * sin(ang * 18.0 - uTime * 26.0) * sin(uTime * 30.0);
+      float ring = exp(-pow((d - r) / 0.014, 2.0));
+      rimEmission += vec3(0.78, 0.88, 1.22) * ring * crackle;
     }
   }
 
-  // Also darken natural <18nm Newton Black fluid wake pockets smoothly
-  float naturalVoid = 1.0 - smoothstep(6.0, 20.0, thickNm);
-  voidCut = max(voidCut, naturalVoid * 0.82);
+  // Darken natural <20nm Newton Black fluid wake pockets to TRUE pitch-black (#020106)
+  float naturalVoid = 1.0 - smoothstep(8.0, 20.0, thickNm);
+  voidCut = max(voidCut, naturalVoid * 0.94);
 
   // Subtle meniscus copper highlight & rim-danger warning glow near outer copper bezel
-  float edgeBand = smoothstep(-0.095, -0.002, sdf);
-  vec3 edgeTint = mix(uKeyLightColor * 0.42, vec3(2.1, 0.25, 0.18), uRimDanger);
+  float edgeBand = smoothstep(-0.085, -0.002, sdf);
+  vec3 edgeTint = mix(uKeyLightColor * 0.22, vec3(1.25, 0.14, 0.10), uRimDanger);
   float dangerPulse = 0.65 + 0.35 * sin(uTime * 14.0);
-  vec3 rimAlert = edgeTint * edgeBand * (0.28 + uRimDanger * 0.95 * dangerPulse);
+  vec3 rimAlert = edgeTint * edgeBand * (0.24 + uRimDanger * 0.85 * dangerPulse);
 
-  vec3 finalRgb = filmCol + studioSpec * (1.0 - voidCut * 0.9) + envReflect * (1.0 - voidCut * 0.85) + rimAlert;
-  // Cut to deep pitch-black optical void inside ruptured holes so basalt caustics show beneath
-  finalRgb = mix(finalRgb, vec3(0.01, 0.008, 0.02), voidCut * 0.96);
+  vec3 normalRgb = filmCol + studioSpec * (1.0 - voidCut * 0.95) + envReflect * (1.0 - voidCut * 0.90) + rimAlert;
+
+  // Discipline normal film peak HDR luminance <= 1.12 so normal membrane NEVER triggers whiteout bloom!
+  float maxComp = max(normalRgb.r, max(normalRgb.g, normalRgb.b));
+  if (maxComp > 1.12) {
+    normalRgb *= (1.12 / maxComp);
+  }
+
+  // Cut cleanly to TRUE pitch-black (#020106) abyssal obsidian inside Newton Black tears
+  vec3 pitchVoid = vec3(0.0012, 0.0006, 0.0032);
+  vec3 finalRgb = mix(normalRgb, pitchVoid, voidCut * 0.985);
+
+  // Add razor-crisp beaded Taylor-Culick rim emission (disciplined <= 1.45 HDR)
+  rimEmission = min(rimEmission, vec3(1.42, 1.36, 1.45));
   finalRgb += rimEmission;
 
-  // Hitstop chromatic flash on huge chain-shreds
-  finalRgb += vec3(0.85, 0.78, 1.0) * uHitstopFlash * 0.35;
+  // Subtle chromatic flash on huge chain-shreds (disciplined, no whiteout)
+  finalRgb += vec3(0.42, 0.32, 0.62) * uHitstopFlash * 0.28;
 
-  // Translucent window inside Newton Black tears so cathedral floor below is visibly exposed
-  alpha = mix(alpha, 0.16, voidCut);
-  alpha = max(alpha, clamp(length(rimEmission) * 0.65, 0.0, 1.0));
+  // Keep pitch-black Newton Black voids deep and dark (high opacity obsidian window)
+  // so they read as true #020106 voids rather than washed-out grey floor cutouts!
+  alpha = mix(alpha, 0.82, voidCut);
+  alpha = max(alpha, clamp(length(rimEmission) * 0.72, 0.0, 1.0));
   // Soft anti-aliased edge flush against copper inner lip
   alpha *= smoothstep(0.002, -0.012, sdf);
 

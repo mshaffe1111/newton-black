@@ -658,9 +658,28 @@ export class GameController implements IGameController {
   openAtelier(): void {
     this.audio.unlock();
     this.audio.playSfx('sfx_ui_blade');
+    this.audio.setDragHum(false, 0, 350);
+    this.audio.setTension(0);
     this.previousMenuPhase = this.phase === 'title' || this.phase === 'atlas' ? this.phase : 'title';
+    // Reset showcase chamber cleanly to c1_1 (pristine circular ring) so Atelier never shows a mid-boss frame
+    this.boss = null;
+    this.holes = [];
+    this.enemies = [];
+    this.dews = [];
+    this.stitches = [];
+    this.pulses = [];
+    this.callouts = [];
+    this.chamber = CHAMBERS[0];
+    this.act = ACTS[0];
+    this.fluid.reset(this.chamber);
+    this.renderer.setChamberGeometry(this.chamber);
+    this.renderer.applyTheme(THEMES[this.previewThemeId ?? this.save.activeTheme]);
     this.phase = 'atelier';
     this.notifyUI();
+  }
+
+  getActiveAtelierThemeId(): ThemeId {
+    return this.previewThemeId ?? this.save.activeTheme;
   }
 
   openCodex(): void {

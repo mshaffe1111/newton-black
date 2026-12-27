@@ -199,11 +199,70 @@ void main() {
     return;
   }
 
-  // High-contrast enemy meniscus contact ring
-  float ring = exp(-pow((r - 0.82) / 0.13, 2.0));
+  // High-contrast enemy meniscus contact ring (disciplined HDR)
+  float ring = exp(-pow((r - 0.84) / 0.11, 2.0));
   float a = ring * uOpacity;
   if (a < 0.01) discard;
-  gl_FragColor = vec4(uColor * 1.25, a);
+  gl_FragColor = vec4(uColor * 1.05, a);
+}
+`;
+
+// Dark obsidian contact shadow & meniscus halo rendered with NormalBlending beneath
+// every enemy, boss, and dew orb so silhouettes NEVER wash out against bright bands!
+const CONTACT_SHADOW_FRAG = /* glsl */ `
+precision highp float;
+uniform float uOpacity;
+varying vec2 vUv;
+void main() {
+  vec2 p = vUv * 2.0 - 1.0;
+  float r = length(p);
+  if (r > 1.0) discard;
+  float coreShadow = smoothstep(0.95, 0.10, r) * 0.84;
+  float meniscusRim = exp(-pow((r - 0.74) / 0.13, 2.0)) * 0.58;
+  float a = clamp(coreShadow + meniscusRim, 0.0, 0.92) * uOpacity;
+  if (a < 0.01) discard;
+  gl_FragColor = vec4(0.008, 0.004, 0.018, a);
+}
+`;
+
+// In-world 3D luminous golden onboarding gesture guide arc on the soap glass
+const GUIDE_ARC_VERT = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const GUIDE_ARC_FRAG = /* glsl */ `
+precision highp float;
+uniform float uTime;
+uniform float uOpacity;
+varying vec2 vUv;
+void main() {
+  if (uOpacity <= 0.005) discard;
+  // vUv.x = 0..1 along sweeping guide arc, vUv.y = 0..1 across ribbon width
+  float across = abs(vUv.y * 2.0 - 1.0);
+  float edge = 1.0 - smoothstep(0.15, 1.0, across);
+  float endFade = smoothstep(0.0, 0.12, vUv.x) * smoothstep(1.0, 0.88, vUv.x);
+
+  // Traveling luminous golden comet sweeping smoothly from start -> end
+  float head = fract(uTime * 0.48);
+  float dAhead = head - vUv.x;
+  float cometTrail = smoothstep(0.46, 0.0, dAhead) * step(0.0, dAhead);
+  float cometHead = exp(-pow((vUv.x - head) / 0.042, 2.0));
+
+  // Subtle dotted guiding trace beneath the comet
+  float dashes = 0.55 + 0.45 * sin(vUv.x * 38.0 - uTime * 3.2);
+  float baseLine = 0.22 * dashes * endFade;
+  float intensity = baseLine + cometTrail * 0.58 + cometHead * 1.15;
+
+  vec3 goldBase = vec3(0.96, 0.68, 0.20);
+  vec3 goldHot  = vec3(1.22, 0.98, 0.54);
+  vec3 col = mix(goldBase, goldHot, clamp(cometHead * 0.95 + cometTrail * 0.35, 0.0, 1.0));
+  float a = clamp(edge * intensity * uOpacity, 0.0, 0.95);
+  if (a < 0.01) discard;
+  gl_FragColor = vec4(col, a);
 }
 `;
 
@@ -366,7 +425,18 @@ export class NewtonRenderer implements IRendererEngine {
   private activeBossModel: THREE.Group | null = null;
   private bossAuraRing: THREE.Mesh | null = null;
   private bossAuraMat: THREE.ShaderMaterial | null = null;
+  private bossShadowRing: THREE.Mesh | null = null;
   private silkLinesGroup = new THREE.Group();
+
+  // In-world 3D Onboarding Gesture Guide (sweeping golden comet-arc on membrane)
+  private guideArcMesh: THREE.Mesh | null = null;
+  private guideArcMat: THREE.ShaderMaterial | null = null;
+  private guideCometRing: THREE.Mesh | null = null;
+  private guideCometMat: THREE.ShaderMaterial | null = null;
+  private guideFade = 0;
+
+  // Shared Dark Contact Shadow ShaderMaterial (NormalBlending)
+  private contactShadowMat: THREE.ShaderMaterial;
 
   // Interactive Effects: Thumb Ring, Shockwaves, Stitch Arcs, GPU Spark Pool
   private thumbRingMesh: THREE.Mesh | null = null;
@@ -399,8 +469,9 @@ export class NewtonRenderer implements IRendererEngine {
   private tmpColor = new THREE.Color();
 
   // Camera state
-  private baseCamDist = 9.2;
-  private camTiltRad = THREE.MathUtils.degToRad(14.5);
+  private baseCamDist = 10.6;
+  private currentTiltRad = THREE.MathUtils.degToRad(18.0);
+  private targetTiltRad = THREE.MathUtils.degToRad(18.0);
 
   constructor(initialQuality: 'auto' | 'ultra' | 'high' | 'medium' | 'low' = 'auto') {
     this.quality = new QualityGovernor(initialQuality);
@@ -422,6 +493,22 @@ export class NewtonRenderer implements IRendererEngine {
 
     this.membraneMat = createThinFilmMaterial(this.fluidTexture);
     this.floorMat = createCausticsMaterial(this.fluidTexture);
+    this.contactShadowMat = new THREE.ShaderMaterial({
+      vertexShader: RING_AURA_VERT,
+      fragmentShader: CONTACT_SHADOW_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+      uniforms: {
+        uOpacity: { value: 0.92 },
+      },
+    });
+  }
+
+  private computeEffectiveDpr(): number {
+    const raw = window.devicePixelRatio || 1;
+    const viewportCap = this.viewportW >= 1200 ? 1.25 : 2.0;
+    return Math.min(raw, viewportCap, this.quality.dprCap);
   }
 
   async init(container: HTMLElement): Promise<void> {
@@ -436,9 +523,9 @@ export class NewtonRenderer implements IRendererEngine {
       stencil: false,
     });
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMappingExposure = 1.04;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.quality.dprCap));
+    renderer.setPixelRatio(this.computeEffectiveDpr());
     renderer.setSize(this.viewportW, this.viewportH, false);
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
@@ -460,7 +547,7 @@ export class NewtonRenderer implements IRendererEngine {
 
     // Fog & Lights
     this.scene.background = new THREE.Color(this.activeTheme.cathedralFog);
-    this.scene.fog = new THREE.FogExp2(this.activeTheme.cathedralFog, 0.042);
+    this.scene.fog = new THREE.FogExp2(this.activeTheme.cathedralFog, 0.038);
 
     this.keyLight.position.set(4.5, 9.0, 5.2);
     this.rimLight.position.set(-5.8, 5.2, -5.0);
@@ -483,14 +570,17 @@ export class NewtonRenderer implements IRendererEngine {
       this.silkLinesGroup
     );
 
-    // Post-processing Selective HDR Bloom
+    // Post-processing Selective HDR Bloom (disciplined threshold=0.92, strength=0.34, radius=0.38, half-res for locked 60 FPS!)
     const composer = new EffectComposer(renderer);
     const renderPass = new RenderPass(this.scene, this.camera);
     const bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(this.viewportW, this.viewportH),
-      0.42, // subtle museum HDR glow
+      new THREE.Vector2(
+        Math.max(1, Math.floor(this.viewportW * 0.5)),
+        Math.max(1, Math.floor(this.viewportH * 0.5))
+      ),
+      0.34,
       0.38,
-      0.85
+      0.92
     );
     composer.addPass(renderPass);
     composer.addPass(bloomPass);
@@ -500,11 +590,12 @@ export class NewtonRenderer implements IRendererEngine {
     // Load all sculpted .glb models and optional PBR textures in parallel
     await Promise.all([this.loadAllModels(), this.loadOptionalTextures()]);
 
-    // Attach sculpted cathedral vault architecture
+    // Attach sculpted sunken observatory cathedral vault cleanly BELOW the suspended ring
     const vaultTpl = this.modelTemplates.get('cathedral_vault');
     if (vaultTpl) {
-      this.cathedralRoot = vaultTpl.clone(true);
+      this.cathedralRoot = this.cloneWithUniqueMaterials(vaultTpl);
       this.cathedralRoot.position.set(0, 0, 0);
+      this.styleCathedralVaultMaterials();
       this.scene.add(this.cathedralRoot);
     }
 
@@ -581,6 +672,23 @@ export class NewtonRenderer implements IRendererEngine {
       kintsugiAlbedo,
     };
 
+    // Configure clean horological texture repeats (2x2 for copper bezel, 4x4 for cathedral basalt)
+    const maxAniso = this.renderer ? Math.min(4, this.renderer.capabilities.getMaxAnisotropy()) : 1;
+    for (const tex of [copperAlbedo, copperNormal, copperRoughness, muranoAlbedo, kintsugiAlbedo]) {
+      if (tex) {
+        tex.repeat.set(2, 2);
+        tex.anisotropy = maxAniso;
+        tex.needsUpdate = true;
+      }
+    }
+    for (const tex of [basaltAlbedo, basaltNormal]) {
+      if (tex) {
+        tex.repeat.set(4, 4);
+        tex.anisotropy = maxAniso;
+        tex.needsUpdate = true;
+      }
+    }
+
     if (basaltAlbedo) {
       this.floorMat.uniforms.uAlbedoMap.value = basaltAlbedo;
       this.floorMat.uniforms.uHasAlbedo.value = 1;
@@ -592,7 +700,8 @@ export class NewtonRenderer implements IRendererEngine {
   }
 
   private buildCausticsFloor(): void {
-    const floorGeom = new THREE.PlaneGeometry(18, 18, 1, 1);
+    // Wide 42x42m floor spans seamlessly to darkroom exponential fog on all aspect ratios (zero cutouts!)
+    const floorGeom = new THREE.PlaneGeometry(42, 42, 1, 1);
     floorGeom.rotateX(-Math.PI / 2);
     const mesh = new THREE.Mesh(floorGeom, this.floorMat);
     mesh.position.y = FLOOR_Y;
@@ -759,7 +868,14 @@ export class NewtonRenderer implements IRendererEngine {
       this.silkRibbons.push({ mesh, mat, positions });
     }
 
-    // 5. Boss Base Phase Aura Ring
+    // 5. Boss Base Phase Aura Ring + High-Contrast Dark Obsidian Contact Shadow Ring
+    const bossShadowGeom = new THREE.PlaneGeometry(2.3, 2.3);
+    bossShadowGeom.rotateX(-Math.PI / 2);
+    this.bossShadowRing = new THREE.Mesh(bossShadowGeom, this.contactShadowMat);
+    this.bossShadowRing.visible = false;
+    this.bossShadowRing.renderOrder = 4;
+    this.bossGroup.add(this.bossShadowRing);
+
     const bossAuraGeom = new THREE.PlaneGeometry(2, 2);
     bossAuraGeom.rotateX(-Math.PI / 2);
     this.bossAuraMat = new THREE.ShaderMaterial({
@@ -770,7 +886,7 @@ export class NewtonRenderer implements IRendererEngine {
       blending: THREE.AdditiveBlending,
       uniforms: {
         uColor: { value: new THREE.Color('#ff4d79') },
-        uOpacity: { value: 0.72 },
+        uOpacity: { value: 0.68 },
         uTime: { value: 0 },
         uMode: { value: 0 },
       },
@@ -779,6 +895,9 @@ export class NewtonRenderer implements IRendererEngine {
     this.bossAuraRing.visible = false;
     this.bossAuraRing.renderOrder = 6;
     this.bossGroup.add(this.bossAuraRing);
+
+    // 5b. In-World 3D Luminous Golden Onboarding Gesture Guide Arc on Membrane
+    this.buildOnboardingGuideArc();
 
     // 6. Pooled 3D GPU Spark Particle Burst System
     const posArr = new Float32Array(MAX_PARTICLES * 3);
@@ -826,30 +945,124 @@ export class NewtonRenderer implements IRendererEngine {
     this.scene.add(pPoints);
   }
 
+  private sampleGuideCurve(t: number): { ax: number; ay: number } {
+    // Graceful sweeping S-curve across the center of the soap membrane
+    const ax = -0.52 + t * 1.04;
+    const ay = Math.sin(t * Math.PI * 1.35 - 0.35) * 0.26;
+    return { ax, ay };
+  }
+
+  private buildOnboardingGuideArc(): void {
+    const segs = 36;
+    const positions = new Float32Array((segs + 1) * 2 * 3);
+    const uvs = new Float32Array((segs + 1) * 2 * 2);
+    const indices: number[] = [];
+
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const p0 = this.sampleGuideCurve(Math.max(0, t - 0.01));
+      const p1 = this.sampleGuideCurve(Math.min(1, t + 0.01));
+      const dx = (p1.ax - p0.ax) * ARENA_RADIUS;
+      const dz = -(p1.ay - p0.ay) * ARENA_RADIUS;
+      const len = Math.max(0.001, Math.hypot(dx, dz));
+      const px = -dz / len;
+      const pz = dx / len;
+
+      const c = this.sampleGuideCurve(t);
+      const wx = c.ax * ARENA_RADIUS;
+      const wz = -c.ay * ARENA_RADIUS;
+      const hw = 0.095;
+      const y = 0.09;
+
+      const vo = i * 6;
+      positions[vo] = wx - px * hw;
+      positions[vo + 1] = y;
+      positions[vo + 2] = wz - pz * hw;
+      positions[vo + 3] = wx + px * hw;
+      positions[vo + 4] = y;
+      positions[vo + 5] = wz + pz * hw;
+
+      const uo = i * 4;
+      uvs[uo] = t;
+      uvs[uo + 1] = 0;
+      uvs[uo + 2] = t;
+      uvs[uo + 3] = 1;
+    }
+
+    for (let i = 0; i < segs; i++) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, b, c, b, d, c);
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geom.setIndex(indices);
+
+    this.guideArcMat = new THREE.ShaderMaterial({
+      vertexShader: GUIDE_ARC_VERT,
+      fragmentShader: GUIDE_ARC_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: { value: 0 },
+        uOpacity: { value: 0 },
+      },
+    });
+    this.guideArcMesh = new THREE.Mesh(geom, this.guideArcMat);
+    this.guideArcMesh.visible = false;
+    this.guideArcMesh.renderOrder = 10;
+    this.scene.add(this.guideArcMesh);
+
+    const cometGeom = new THREE.PlaneGeometry(0.62, 0.62);
+    cometGeom.rotateX(-Math.PI / 2);
+    this.guideCometMat = new THREE.ShaderMaterial({
+      vertexShader: RING_AURA_VERT,
+      fragmentShader: RING_AURA_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uColor: { value: new THREE.Color('#ffd97a') },
+        uOpacity: { value: 0 },
+        uTime: { value: 0 },
+        uMode: { value: 3 },
+      },
+    });
+    this.guideCometRing = new THREE.Mesh(cometGeom, this.guideCometMat);
+    this.guideCometRing.visible = false;
+    this.guideCometRing.renderOrder = 11;
+    this.scene.add(this.guideCometRing);
+  }
+
   resize(width: number, height: number): void {
     this.viewportW = Math.max(1, width);
     this.viewportH = Math.max(1, height);
     const aspect = this.viewportW / this.viewportH;
 
     this.camera.aspect = aspect;
-    // Responsive multi-aspect FOV + camera distance so the copper bezel fills cleanly
-    // across Portrait (390x844), Landscape (844x390), Laptop (1280x800), and Desktop (1920x1080)
-    const fovDeg = aspect < 0.78 ? 44 : aspect > 1.85 ? 36 : 40;
+    // Responsive multi-aspect FOV + ~16% pulled-back framing so 100% of copper bezel +
+    // outer gimbal ring sit unclipped across 390x844, 844x390, 1280x800, and 1920x1080!
+    const fovDeg = aspect < 0.78 ? 44 : aspect > 1.85 ? 37 : 40;
     this.camera.fov = fovDeg;
     this.camera.updateProjectionMatrix();
 
     const vFovRad = THREE.MathUtils.degToRad(fovDeg);
     const hFovRad = 2 * Math.atan(Math.tan(vFovRad * 0.5) * aspect);
-    // Target bounding radius of copper chamber bezel (ARENA_RADIUS * 1.18) with clean HUD margin
-    const fitRadius = ARENA_RADIUS * (aspect < 0.78 ? 1.24 : aspect > 1.85 ? 1.26 : 1.22);
+    const fitRadius = ARENA_RADIUS * (aspect < 0.78 ? 1.34 : aspect > 1.85 ? 1.44 : 1.38);
     const distV = fitRadius / Math.tan(vFovRad * 0.5);
     const distH = fitRadius / Math.tan(hFovRad * 0.5);
-    this.baseCamDist = Math.max(distV, distH) * 1.04;
+    this.baseCamDist = Math.max(distV, distH) * 1.18;
 
-    this.updateCameraTransform(0, 0, false);
+    this.updateCameraTransform(0, 0, false, 0.016);
 
     if (this.renderer) {
-      const dpr = Math.min(window.devicePixelRatio || 1, this.quality.dprCap);
+      const dpr = this.computeEffectiveDpr();
       this.renderer.setPixelRatio(dpr);
       this.renderer.setSize(this.viewportW, this.viewportH, false);
     }
@@ -857,14 +1070,28 @@ export class NewtonRenderer implements IRendererEngine {
       this.composer.setSize(this.viewportW, this.viewportH);
     }
     if (this.bloomPass) {
-      this.bloomPass.setSize(this.viewportW, this.viewportH);
+      this.bloomPass.setSize(
+        Math.max(1, Math.floor(this.viewportW * 0.5)),
+        Math.max(1, Math.floor(this.viewportH * 0.5))
+      );
     }
   }
 
-  private updateCameraTransform(time: number, shakeAmount: number, isTitleMode: boolean): void {
-    const tilt = isTitleMode ? this.camTiltRad * 1.45 : this.camTiltRad;
-    const dist = isTitleMode ? this.baseCamDist * 0.94 : this.baseCamDist;
-    const orbitAng = isTitleMode ? Math.sin(time * 0.22) * 0.24 : 0;
+  private updateCameraTransform(
+    time: number,
+    shakeAmount: number,
+    isTitleMode: boolean,
+    dt: number
+  ): void {
+    // Smoothly transition 3D pitch: ~18 deg standard, ~27 deg on 3D Catenoid & Boss chambers, ~23 deg Title/Atelier
+    const lerpAlpha = Math.min(1, dt * 4.5);
+    this.currentTiltRad = THREE.MathUtils.lerp(this.currentTiltRad, this.targetTiltRad, lerpAlpha);
+    const tilt = this.currentTiltRad;
+
+    // Slight pull-back on 27 deg oblique pitch so foreground rim never clips bottom edge
+    const pitchMargin = 1.0 + Math.max(0, tilt - THREE.MathUtils.degToRad(18)) * 0.32;
+    const dist = (isTitleMode ? this.baseCamDist * 1.03 : this.baseCamDist) * pitchMargin;
+    const orbitAng = isTitleMode ? Math.sin(time * 0.20) * 0.22 : 0;
 
     let sx = 0;
     let sy = 0;
@@ -880,9 +1107,9 @@ export class NewtonRenderer implements IRendererEngine {
       camY,
       Math.cos(orbitAng) * horiz + sy
     );
-    // Slight vertical framing offset on portrait so top HUD sits comfortably above the chamber
-    const lookZ = this.viewportW < this.viewportH ? -0.18 : 0.0;
-    this.camera.lookAt(sx * 0.25, 0, lookZ + sy * 0.25);
+    // Clean centering on Title/Atelier & Landscape; subtle top-HUD breathing room on Portrait play
+    const lookZ = !isTitleMode && this.viewportW < this.viewportH ? -0.14 : 0.0;
+    this.camera.lookAt(sx * 0.25, -0.06, lookZ + sy * 0.25);
   }
 
   applyTheme(theme: ThemeDef): void {
@@ -912,6 +1139,35 @@ export class NewtonRenderer implements IRendererEngine {
     }
 
     this.styleChamberBezelMaterials();
+    this.styleCathedralVaultMaterials();
+  }
+
+  private styleCathedralVaultMaterials(): void {
+    if (!this.cathedralRoot) return;
+    this.cathedralRoot.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mat = obj.material;
+      if (!(mat instanceof THREE.MeshStandardMaterial)) return;
+      const name = obj.name.toLowerCase();
+      if (name.includes('basalt')) {
+        mat.color.set('#0b0914');
+        mat.emissive.set('#0b0914');
+        mat.emissiveIntensity = 0.28;
+        mat.roughness = 0.85;
+        mat.metalness = 0.15;
+        mat.envMapIntensity = 0.22;
+        mat.map = this.textures.basaltAlbedo;
+        mat.normalMap = this.textures.basaltNormal;
+        mat.normalScale.set(0.65, 0.65);
+        mat.needsUpdate = true;
+      } else if (name.includes('astrolabe') || name.includes('bronze')) {
+        mat.color.set('#4c3120');
+        mat.roughness = 0.34;
+        mat.metalness = 0.86;
+        mat.envMapIntensity = 0.55;
+        mat.needsUpdate = true;
+      }
+    });
   }
 
   private styleChamberBezelMaterials(): void {
@@ -919,7 +1175,11 @@ export class NewtonRenderer implements IRendererEngine {
     const theme = this.activeTheme;
 
     let albedoMap: THREE.Texture | null = this.textures.copperAlbedo;
-    if (theme.id === 'theme_murano_glass' && this.textures.muranoAlbedo) {
+    let bezelTint = theme.bezelColor;
+    if (theme.id === 'theme_copper_atelier') {
+      // Warm burnished horological copper tint so copper_albedo gleams like machined luxury brass/copper
+      bezelTint = '#e4a072';
+    } else if (theme.id === 'theme_murano_glass' && this.textures.muranoAlbedo) {
       albedoMap = this.textures.muranoAlbedo;
     } else if (theme.id === 'theme_kyoto_kintsugi' && this.textures.kintsugiAlbedo) {
       albedoMap = this.textures.kintsugiAlbedo;
@@ -931,18 +1191,27 @@ export class NewtonRenderer implements IRendererEngine {
       if (!(mat instanceof THREE.MeshStandardMaterial)) return;
       const name = obj.name.toLowerCase();
       if (name.includes('bezel')) {
-        mat.color.set(theme.bezelColor);
+        mat.color.set(bezelTint);
         mat.emissive.set(theme.bezelEmissive);
-        mat.metalness = theme.bezelMetalness;
-        mat.roughness = theme.bezelRoughness;
+        mat.emissiveIntensity = 0.25;
+        mat.metalness = theme.id === 'theme_murano_glass' ? theme.bezelMetalness : 0.88;
+        mat.roughness = theme.id === 'theme_murano_glass' ? theme.bezelRoughness : 0.28;
+        mat.envMapIntensity = 0.95;
         mat.map = albedoMap;
         mat.normalMap = this.textures.copperNormal;
-        mat.roughnessMap = this.textures.copperRoughness;
+        mat.normalScale.set(0.24, 0.24);
+        // Do NOT bind blotchy roughnessMap — keeps machined horological specular sheen clean!
+        mat.roughnessMap = null;
+        mat.needsUpdate = true;
+      } else if (name.includes('brass')) {
+        mat.metalness = 0.92;
+        mat.roughness = 0.22;
+        mat.envMapIntensity = 0.95;
         mat.needsUpdate = true;
       } else if (name.includes('rim_glow')) {
         mat.color.set(theme.keyLightColor);
         mat.emissive.set(theme.bezelColor);
-        mat.emissiveIntensity = 0.7;
+        mat.emissiveIntensity = 0.38;
         mat.needsUpdate = true;
       }
     });
@@ -1183,10 +1452,16 @@ export class NewtonRenderer implements IRendererEngine {
     this.quality.recordFrame(safeDt * 1000);
     if (this.quality.tier !== this.lastAppliedTier) {
       this.lastAppliedTier = this.quality.tier;
-      const dpr = Math.min(window.devicePixelRatio || 1, this.quality.dprCap);
+      const dpr = this.computeEffectiveDpr();
       this.renderer.setPixelRatio(dpr);
       this.renderer.setSize(this.viewportW, this.viewportH, false);
       if (this.composer) this.composer.setSize(this.viewportW, this.viewportH);
+      if (this.bloomPass) {
+        this.bloomPass.setSize(
+          Math.max(1, Math.floor(this.viewportW * 0.5)),
+          Math.max(1, Math.floor(this.viewportH * 0.5))
+        );
+      }
       if (this.quality.meshSegments !== this.lastMeshSegments) {
         this.buildMembraneMesh(this.quality.meshSegments);
       }
@@ -1235,18 +1510,28 @@ export class NewtonRenderer implements IRendererEngine {
     // Pulse bezel rim_glow with rimDanger
     this.updateChamberDangerGlow(data.time, data.rimDanger);
 
-    // Animate Hazards, Enemies, Dew Orbs, Boss, Thumb Ring, Shockwaves, Stitch Arcs, Particles
+    // Animate Hazards, Enemies, Dew Orbs, Boss, Thumb Ring, Onboarding Guide, Shockwaves, Stitch Arcs, Particles
     this.updateHazards(data);
     this.updateEnemies(data);
     this.updateDews(data);
     this.updateBoss(data, safeDt);
     this.updateThumbRing(data);
+    this.updateOnboardingGuide(data, safeDt);
     this.updatePulses(data.pulses, data.time);
     this.updateStitches(data.stitches, data.time);
     this.updateParticles(safeDt);
 
+    // Dynamic 3D camera pitch: ~18 deg standard, ~27 deg on 3D Catenoid & Boss chambers, ~23 deg Title/Atelier
+    const isDramatic3D =
+      data.chamber.frameShape === 'catenoid' ||
+      data.chamber.catenoidCurvature >= 0.18 ||
+      data.boss !== null;
+    this.targetTiltRad = THREE.MathUtils.degToRad(
+      data.isTitleMode ? 23.0 : isDramatic3D ? 27.0 : 18.0
+    );
+
     // Camera framing + title sway / hitstop shake
-    this.updateCameraTransform(data.time, data.shakeAmount, data.isTitleMode);
+    this.updateCameraTransform(data.time, data.shakeAmount, data.isTitleMode, safeDt);
 
     // Render with selective HDR UnrealBloom (or fast direct WebGL2 render on Low tier)
     if (this.composer && this.quality.bloomEnabled) {
@@ -1305,12 +1590,12 @@ export class NewtonRenderer implements IRendererEngine {
     const rawG = data.fluid.getThicknessData()[(gy * w + gx) * 4 + 1] ?? 0.5;
     const waveY = (rawG - 0.5) * 2 * 0.28 * edgeDamp;
 
-    const sag = -0.055 * (1 - Math.min(1, r2));
+    const sag = -0.065 * (1 - Math.min(1, r2));
     const saddleBase = ax * ax - ay * ay;
     const isCat = data.chamber.frameShape === 'catenoid';
     const rimSaddle = isCat
-      ? 0.115 * ARENA_RADIUS
-      : data.chamber.catenoidCurvature * 0.42 * Math.max(0, 1 - Math.max(0, (r - 0.6) / 0.38));
+      ? 0.145 * ARENA_RADIUS
+      : data.chamber.catenoidCurvature * 0.52 * Math.max(0, 1 - Math.max(0, (r - 0.58) / 0.40));
 
     return waveY + sag + saddleBase * rimSaddle;
   }
@@ -1323,10 +1608,10 @@ export class NewtonRenderer implements IRendererEngine {
       if (obj.name.toLowerCase().includes('rim_glow') && obj.material instanceof THREE.MeshStandardMaterial) {
         if (rimDanger > 0.05) {
           obj.material.emissive.setRGB(1.0, 0.22 * (1 - rimDanger), 0.12);
-          obj.material.emissiveIntensity = 0.8 + rimDanger * 2.2 * pulse;
+          obj.material.emissiveIntensity = 0.72 + rimDanger * 1.45 * pulse;
         } else {
           obj.material.emissive.set(this.activeTheme.bezelColor);
-          obj.material.emissiveIntensity = 0.55;
+          obj.material.emissiveIntensity = 0.36;
         }
       }
     });
@@ -1429,8 +1714,17 @@ export class NewtonRenderer implements IRendererEngine {
     const model = this.cloneWithUniqueMaterials(tpl);
     root.add(model);
 
-    // High-contrast meniscus ring underneath so enemy reads unmistakably against any film color
-    const ringSpan = Math.max(0.45, enemy.radius * ARENA_RADIUS * 2.6);
+    // High-contrast dark obsidian contact shadow / meniscus halo directly beneath enemy
+    // so dark horological silhouettes NEVER wash out against bright interference bands!
+    const ringSpan = Math.max(0.48, enemy.radius * ARENA_RADIUS * 2.75);
+    const shadowGeom = new THREE.PlaneGeometry(ringSpan * 1.16, ringSpan * 1.16);
+    shadowGeom.rotateX(-Math.PI / 2);
+    const shadowMesh = new THREE.Mesh(shadowGeom, this.contactShadowMat);
+    shadowMesh.position.y = 0.008;
+    shadowMesh.renderOrder = 4;
+    root.add(shadowMesh);
+
+    // Crisp colored meniscus rim indicator right atop the dark contact shadow
     const auraGeom = new THREE.PlaneGeometry(ringSpan, ringSpan);
     auraGeom.rotateX(-Math.PI / 2);
     const auraMat = new THREE.ShaderMaterial({
@@ -1441,13 +1735,13 @@ export class NewtonRenderer implements IRendererEngine {
       blending: THREE.AdditiveBlending,
       uniforms: {
         uColor: { value: new THREE.Color(ENEMY_AURA_COLORS[enemy.kind]) },
-        uOpacity: { value: 0.72 },
+        uOpacity: { value: 0.76 },
         uTime: { value: 0 },
         uMode: { value: 0 },
       },
     });
     const auraMesh = new THREE.Mesh(auraGeom, auraMat);
-    auraMesh.position.y = 0.015;
+    auraMesh.position.y = 0.018;
     auraMesh.renderOrder = 5;
     root.add(auraMesh);
 
@@ -1471,10 +1765,15 @@ export class NewtonRenderer implements IRendererEngine {
       const wx = dew.x * ARENA_RADIUS;
       const wz = -dew.y * ARENA_RADIUS;
       const sy = this.sampleSurfaceHeight(dew.x, dew.y, data);
-      group.position.set(wx, sy + 0.16 + Math.sin(data.time * 4.5 + dew.id) * 0.04, wz);
-      group.rotation.y = data.time * 2.1 + dew.id;
+      const bob = Math.sin(data.time * 4.5 + dew.id) * 0.04;
+      group.position.set(wx, sy + 0.02, wz);
+      const orbChild = group.children[0];
+      if (orbChild) {
+        orbChild.position.y = 0.14 + bob;
+        orbChild.rotation.y = data.time * 2.1 + dew.id;
+      }
       const lifeFade = Math.min(1, dew.life / 0.8);
-      group.scale.setScalar(0.16 * (0.7 + 0.3 * lifeFade));
+      group.scale.setScalar(0.18 * (0.72 + 0.28 * lifeFade));
     }
 
     for (const [id, group] of this.dewVisuals.entries()) {
@@ -1487,17 +1786,29 @@ export class NewtonRenderer implements IRendererEngine {
   }
 
   private createDewVisual(dew: DewEntity, tpl: THREE.Group): THREE.Group {
+    const root = new THREE.Group();
     const clone = this.cloneWithUniqueMaterials(tpl);
     const bandHex =
-      dew.targetBand === 'emerald' ? '#2ef2a6' : dew.targetBand === 'magenta' ? '#ff5ee0' : '#ffd557';
+      dew.targetBand === 'emerald' ? '#14b892' : dew.targetBand === 'magenta' ? '#d938b8' : '#ffd269';
     clone.traverse((obj) => {
       if (obj instanceof THREE.Mesh && obj.name === 'dew_core' && obj.material instanceof THREE.MeshStandardMaterial) {
         obj.material.color.set(bandHex);
         obj.material.emissive.set(bandHex);
-        obj.material.emissiveIntensity = 1.45;
+        obj.material.emissiveIntensity = 1.15;
       }
     });
-    return clone;
+    clone.position.y = 0.14;
+    root.add(clone);
+
+    // Crisp dark obsidian meniscus shadow ring underneath every dew orb
+    const shadowGeom = new THREE.PlaneGeometry(2.6, 2.6);
+    shadowGeom.rotateX(-Math.PI / 2);
+    const shadowMesh = new THREE.Mesh(shadowGeom, this.contactShadowMat);
+    shadowMesh.position.y = 0.01;
+    shadowMesh.renderOrder = 4;
+    root.add(shadowMesh);
+
+    return root;
   }
 
   private updateBoss(data: RenderFrameData, dt: number): void {
@@ -1505,6 +1816,7 @@ export class NewtonRenderer implements IRendererEngine {
     if (!boss) {
       if (this.activeBossModel) this.activeBossModel.visible = false;
       if (this.bossAuraRing) this.bossAuraRing.visible = false;
+      if (this.bossShadowRing) this.bossShadowRing.visible = false;
       for (const r of this.silkRibbons) r.mesh.visible = false;
       return;
     }
@@ -1532,10 +1844,10 @@ export class NewtonRenderer implements IRendererEngine {
     if (this.activeBossModel) {
       this.activeBossModel.visible = true;
       this.activeBossModel.position.set(wx, sy + 0.08 + Math.sin(data.time * 2.4) * 0.05, wz);
-      this.activeBossModel.scale.setScalar(0.56);
+      this.activeBossModel.scale.setScalar(0.60);
       this.activeBossModel.rotation.y = boss.angle;
 
-      // Animate Boss sub-parts & hit-flash emissive pulse
+      // Animate Boss sub-parts & disciplined emissive contrast (obsidian body stays rich & dark!)
       const flash = boss.hitFlash;
       this.activeBossModel.traverse((child) => {
         if (child.name === 'ring_outer') {
@@ -1546,25 +1858,34 @@ export class NewtonRenderer implements IRendererEngine {
         }
         if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshStandardMaterial) {
           if (flash > 0.02) {
-            child.material.emissiveIntensity = 1.0 + flash * 3.2;
+            child.material.emissiveIntensity = 0.85 + flash * 1.6;
           } else if (child.name === 'core') {
-            child.material.emissiveIntensity = 1.2 + Math.sin(data.time * 6.0) * 0.35;
+            child.material.emissiveIntensity = 1.08 + Math.sin(data.time * 6.0) * 0.25;
           } else {
-            child.material.emissiveIntensity = 0.25;
+            // Keep dark obsidian / burnished bronze carapaces rich & unwashed!
+            child.material.emissiveIntensity = 0.0;
           }
         }
       });
     }
 
+    // High-contrast dark obsidian contact shadow beneath boss
+    if (this.bossShadowRing) {
+      this.bossShadowRing.visible = true;
+      this.bossShadowRing.position.set(wx, sy + 0.025, wz);
+      const shadowScale = 1.28 + boss.phaseIndex * 0.16;
+      this.bossShadowRing.scale.setScalar(shadowScale);
+    }
+
     // Rotating base phase aura ring under boss
     if (this.bossAuraRing && this.bossAuraMat) {
       this.bossAuraRing.visible = true;
-      this.bossAuraRing.position.set(wx, sy + 0.05, wz);
-      const auraScale = 1.1 + boss.phaseIndex * 0.22 + Math.sin(data.time * 5.0) * 0.06;
+      this.bossAuraRing.position.set(wx, sy + 0.048, wz);
+      const auraScale = 1.12 + boss.phaseIndex * 0.20 + Math.sin(data.time * 5.0) * 0.05;
       this.bossAuraRing.scale.setScalar(auraScale);
       this.bossAuraMat.uniforms.uTime.value = data.time;
       this.bossAuraMat.uniforms.uColor.value.set(
-        boss.hitFlash > 0.1 ? '#ffffff' : boss.phaseIndex === 2 ? '#ff2a5f' : '#ff9842'
+        boss.hitFlash > 0.1 ? '#ffd899' : boss.phaseIndex === 2 ? '#ff3b5c' : '#ffaa22'
       );
     }
 
@@ -1624,6 +1945,37 @@ export class NewtonRenderer implements IRendererEngine {
     this.thumbRingMesh.scale.setScalar(scale);
     this.thumbRingMat.uniforms.uTime.value = data.time;
     this.thumbRingMat.uniforms.uOpacity.value = 0.85;
+  }
+
+  private updateOnboardingGuide(data: RenderFrameData, dt: number): void {
+    if (!this.guideArcMesh || !this.guideArcMat || !this.guideCometRing || !this.guideCometMat) return;
+    const shouldShow =
+      Boolean(data.chamber.guidedOnboarding) &&
+      !data.isTitleMode &&
+      !data.touchActive &&
+      data.holes.length === 0;
+    const targetFade = shouldShow ? 1 : 0;
+    this.guideFade += (targetFade - this.guideFade) * Math.min(1, dt * 6.0);
+
+    if (this.guideFade < 0.01) {
+      this.guideArcMesh.visible = false;
+      this.guideCometRing.visible = false;
+      return;
+    }
+
+    this.guideArcMesh.visible = true;
+    this.guideCometRing.visible = true;
+    this.guideArcMat.uniforms.uTime.value = data.time;
+    this.guideArcMat.uniforms.uOpacity.value = this.guideFade * 0.88;
+
+    const headT = (data.time * 0.48) % 1.0;
+    const headPt = this.sampleGuideCurve(headT);
+    const sy = this.sampleSurfaceHeight(headPt.ax, headPt.ay, data);
+    const pulseScale = 0.82 + 0.22 * Math.sin(data.time * 6.0);
+    this.guideCometRing.position.set(headPt.ax * ARENA_RADIUS, sy + 0.095, -headPt.ay * ARENA_RADIUS);
+    this.guideCometRing.scale.setScalar(pulseScale);
+    this.guideCometMat.uniforms.uTime.value = data.time;
+    this.guideCometMat.uniforms.uOpacity.value = this.guideFade * (0.45 + 0.55 * Math.sin(headT * Math.PI));
   }
 
   private updatePulses(pulses: ShockwavePulse[], time: number): void {
@@ -1765,8 +2117,10 @@ export class NewtonRenderer implements IRendererEngine {
       if (child instanceof THREE.Mesh || child instanceof THREE.Line || child instanceof THREE.Points) {
         if (child.material) {
           if (Array.isArray(child.material)) {
-            for (const m of child.material) m.dispose();
-          } else {
+            for (const m of child.material) {
+              if (m !== this.contactShadowMat) m.dispose();
+            }
+          } else if (child.material !== this.contactShadowMat) {
             child.material.dispose();
           }
         }
@@ -1795,6 +2149,11 @@ export class NewtonRenderer implements IRendererEngine {
     this.fluidTexture.dispose();
     this.membraneMat.dispose();
     this.floorMat.dispose();
+    this.contactShadowMat.dispose();
+    if (this.guideArcMesh) this.guideArcMesh.geometry.dispose();
+    if (this.guideArcMat) this.guideArcMat.dispose();
+    if (this.guideCometRing) this.guideCometRing.geometry.dispose();
+    if (this.guideCometMat) this.guideCometMat.dispose();
     if (this.membraneMesh) this.membraneMesh.geometry.dispose();
     if (this.floorMesh) this.floorMesh.geometry.dispose();
     if (this.particleGeom) this.particleGeom.dispose();

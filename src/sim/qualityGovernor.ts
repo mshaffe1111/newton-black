@@ -9,10 +9,10 @@ interface TierProfile {
 }
 
 const PROFILES: Record<QualityTier, TierProfile> = {
-  ultra: { dprCap: 2.0, bloomEnabled: true, meshSegments: 96, simScale: 1.0 },
-  high: { dprCap: 1.75, bloomEnabled: true, meshSegments: 80, simScale: 1.0 },
-  medium: { dprCap: 1.35, bloomEnabled: true, meshSegments: 64, simScale: 0.85 },
-  low: { dprCap: 1.0, bloomEnabled: false, meshSegments: 48, simScale: 0.7 },
+  ultra: { dprCap: 1.5, bloomEnabled: true, meshSegments: 80, simScale: 1.0 },
+  high: { dprCap: 1.25, bloomEnabled: true, meshSegments: 68, simScale: 1.0 },
+  medium: { dprCap: 1.1, bloomEnabled: true, meshSegments: 56, simScale: 0.85 },
+  low: { dprCap: 1.0, bloomEnabled: false, meshSegments: 44, simScale: 0.7 },
 };
 
 const TIER_ORDER: QualityTier[] = ['low', 'medium', 'high', 'ultra'];
@@ -32,7 +32,10 @@ export class QualityGovernor implements IQualityGovernor {
       const mobileHint =
         typeof navigator !== 'undefined' &&
         /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-      this.activeTier = mobileHint ? 'high' : 'ultra';
+      const wideDesktopHint =
+        typeof window !== 'undefined' && window.innerWidth >= 1200;
+      // Start desktop >=1200px & mobile at 'high' for instant locked 60 FPS
+      this.activeTier = mobileHint || wideDesktopHint ? 'high' : 'ultra';
     }
   }
 
@@ -43,7 +46,11 @@ export class QualityGovernor implements IQualityGovernor {
     return Math.round(this.emaFps);
   }
   get dprCap(): number {
-    return PROFILES[this.activeTier].dprCap;
+    const base = PROFILES[this.activeTier].dprCap;
+    if (typeof window !== 'undefined' && window.innerWidth >= 1200) {
+      return Math.min(base, 1.25);
+    }
+    return base;
   }
   get bloomEnabled(): boolean {
     return PROFILES[this.activeTier].bloomEnabled;
@@ -70,10 +77,10 @@ export class QualityGovernor implements IQualityGovernor {
     if (this.preference !== 'auto') return;
 
     const dtSec = dtMs / 1000;
-    if (this.emaFps < 44) {
+    if (this.emaFps < 48) {
       this.lowStreakSec += dtSec;
       this.highStreakSec = 0;
-      if (this.lowStreakSec > 2.2) {
+      if (this.lowStreakSec > 1.8) {
         const idx = TIER_ORDER.indexOf(this.activeTier);
         if (idx > 0) this.activeTier = TIER_ORDER[idx - 1];
         this.lowStreakSec = 0;
