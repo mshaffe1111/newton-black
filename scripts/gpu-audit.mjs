@@ -205,6 +205,21 @@ async function run() {
     await page.screenshot({ path: path.join(OUT_DIR, '11_boss4_catenoid_desktop.png') });
     audits.push(await domAudit(page, '11_boss4_catenoid_desktop'));
 
+    // 12. Mobile Portrait (390x844) — Final Boss 5 (NEWTON BLACK: Absolute Zero!)
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c5_5'));
+    await page.waitForTimeout(1500);
+    await dragOnCanvas(page, 120, 480, 260, 360, 12);
+    await page.waitForTimeout(350);
+    await page.screenshot({ path: path.join(OUT_DIR, '12_boss5_absolute_zero_portrait.png') });
+    audits.push(await domAudit(page, '12_boss5_absolute_zero_portrait'));
+
+    // 13. Mobile Portrait (390x844) — Victory Ceremony Screen
+    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('victory'));
+    await page.waitForTimeout(600);
+    await page.screenshot({ path: path.join(OUT_DIR, '13_victory_ceremony_portrait.png') });
+    audits.push(await domAudit(page, '13_victory_ceremony_portrait'));
+
     const report = {
       url: URL,
       outDir: OUT_DIR,
@@ -216,7 +231,7 @@ async function run() {
     console.log('AUDIT_SUMMARY:', JSON.stringify({
       consoleErrors: consoleErrors.length,
       failedRequests: failedRequests.length,
-      shots: 11,
+      shots: 13,
       fpsSamples: audits.map((a) => `${a.label}:${a.perf?.fps ?? '?'}`),
       clippedIssues: audits.filter((a) => a.clippedCount > 0).map((a) => ({ l: a.label, c: a.clipped })),
       tinyButtons: audits.filter((a) => a.tinyButtons.length > 0).map((a) => ({ l: a.label, b: a.tinyButtons })),
