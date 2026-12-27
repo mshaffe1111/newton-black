@@ -733,6 +733,7 @@ export class GameController implements IGameController {
     this.previewThemeId = null;
     persistSaveData(this.save);
     this.renderer.applyTheme(def);
+    (window as unknown as { NewtonAndroid?: { syncWallpaperTheme?: (t: string) => void } }).NewtonAndroid?.syncWallpaperTheme?.(def.id);
     this.audio.playSfx('sfx_pearl_pop', 1.15, 0.8);
     this.notifyUI();
     return true;
@@ -1081,7 +1082,6 @@ export class GameController implements IGameController {
     this.holes.push(hole);
     this.audio.playSfx('sfx_meta_crackle', 1.0, 0.85);
     this.haptic(14);
-    this.spawnCallout(x, y, 'METASTABLE', '#e0f4ff', 0.82);
     return hole;
   }
 

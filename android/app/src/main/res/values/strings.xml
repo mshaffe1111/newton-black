@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Newton Black</string>
+    <string name="wallpaper_label">Newton Black — Thin Film</string>
+    <string name="wallpaper_description">Interactive OpenGL ES 3.0 Airy thin-film optical interference over a hammered-copper darkroom bezel. Touch for Marangoni rainbow shockwaves.</string>
+    <string name="wallpaper_settings_title">Newton Black Wallpaper Atelier</string>
+</resources>

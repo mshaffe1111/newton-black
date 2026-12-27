@@ -507,7 +507,7 @@ export class NewtonRenderer implements IRendererEngine {
 
   private computeEffectiveDpr(): number {
     const raw = window.devicePixelRatio || 1;
-    const viewportCap = this.viewportW >= 1200 ? 1.25 : 2.0;
+    const viewportCap = this.viewportW >= 1600 ? 1.0 : this.viewportW >= 1200 ? 1.2 : 2.0;
     return Math.min(raw, viewportCap, this.quality.dprCap);
   }
 
@@ -545,9 +545,9 @@ export class NewtonRenderer implements IRendererEngine {
     roomEnv.dispose();
     pmrem.dispose();
 
-    // Fog & Lights
-    this.scene.background = new THREE.Color(this.activeTheme.cathedralFog);
-    this.scene.fog = new THREE.FogExp2(this.activeTheme.cathedralFog, 0.038);
+    // Fog & Lights — deep seamless darkroom obsidian fog so outer gallery melts cleanly into infinity
+    this.scene.background = new THREE.Color('#020105');
+    this.scene.fog = new THREE.FogExp2('#020105', 0.082);
 
     this.keyLight.position.set(4.5, 9.0, 5.2);
     this.rimLight.position.set(-5.8, 5.2, -5.0);
@@ -572,6 +572,7 @@ export class NewtonRenderer implements IRendererEngine {
 
     // Post-processing Selective HDR Bloom (disciplined threshold=0.92, strength=0.34, radius=0.38, half-res for locked 60 FPS!)
     const composer = new EffectComposer(renderer);
+    composer.setPixelRatio(this.computeEffectiveDpr());
     const renderPass = new RenderPass(this.scene, this.camera);
     const bloomPass = new UnrealBloomPass(
       new THREE.Vector2(
@@ -1065,9 +1066,10 @@ export class NewtonRenderer implements IRendererEngine {
       const dpr = this.computeEffectiveDpr();
       this.renderer.setPixelRatio(dpr);
       this.renderer.setSize(this.viewportW, this.viewportH, false);
-    }
-    if (this.composer) {
-      this.composer.setSize(this.viewportW, this.viewportH);
+      if (this.composer) {
+        this.composer.setPixelRatio(dpr);
+        this.composer.setSize(this.viewportW, this.viewportH);
+      }
     }
     if (this.bloomPass) {
       this.bloomPass.setSize(
@@ -1150,12 +1152,12 @@ export class NewtonRenderer implements IRendererEngine {
       if (!(mat instanceof THREE.MeshStandardMaterial)) return;
       const name = obj.name.toLowerCase();
       if (name.includes('basalt')) {
-        mat.color.set('#0b0914');
-        mat.emissive.set('#0b0914');
-        mat.emissiveIntensity = 0.28;
-        mat.roughness = 0.85;
-        mat.metalness = 0.15;
-        mat.envMapIntensity = 0.22;
+        mat.color.set('#08060e');
+        mat.emissive.set('#05030a');
+        mat.emissiveIntensity = 0.06;
+        mat.roughness = 0.88;
+        mat.metalness = 0.12;
+        mat.envMapIntensity = 0.14;
         mat.map = this.textures.basaltAlbedo;
         mat.normalMap = this.textures.basaltNormal;
         mat.normalScale.set(0.65, 0.65);
@@ -1455,7 +1457,10 @@ export class NewtonRenderer implements IRendererEngine {
       const dpr = this.computeEffectiveDpr();
       this.renderer.setPixelRatio(dpr);
       this.renderer.setSize(this.viewportW, this.viewportH, false);
-      if (this.composer) this.composer.setSize(this.viewportW, this.viewportH);
+      if (this.composer) {
+        this.composer.setPixelRatio(dpr);
+        this.composer.setSize(this.viewportW, this.viewportH);
+      }
       if (this.bloomPass) {
         this.bloomPass.setSize(
           Math.max(1, Math.floor(this.viewportW * 0.5)),

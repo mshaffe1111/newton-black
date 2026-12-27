@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig(({ mode }) => ({
-  base: mode === 'production' ? '/newton-black/' : '/',
+  base: process.env.VITE_BASE ?? (mode === 'production' ? '/newton-black/' : '/'),
   build: {
     outDir: 'dist',
     assetsInlineLimit: 0,

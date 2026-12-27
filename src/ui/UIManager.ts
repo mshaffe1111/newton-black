@@ -220,7 +220,7 @@ export class UIManager {
             <span class="hero-wordmark-halo" aria-hidden="true">NEWTON BLACK</span>
             <span class="hero-wordmark-fill">NEWTON BLACK</span>
           </h1>
-          <p class="hero-tagline">THIN-FILM ALCHEMY • TOUCH THE LIVING MEMBRANE</p>
+          <p class="hero-tagline">THIN-FILM ALCHEMY<br />TOUCH THE LIVING MEMBRANE</p>
         </div>
 
         <div class="title-command-dock">
@@ -281,6 +281,7 @@ export class UIManager {
             <div class="hud-score-cluster">
               <div class="hud-chamber-label" data-ref="chamberLabel"></div>
               <div class="hud-score-row">
+                <span class="hud-score-glyph" aria-hidden="true">✦</span>
                 <div class="hud-score-value" data-ref="scoreValue">0</div>
                 <div class="hud-chain-badge" data-ref="chainBadge" style="display:none"></div>
               </div>
@@ -581,7 +582,7 @@ export class UIManager {
             <div class="reagent-name">${escapeHtml(def.name)}</div>
             <div class="reagent-summary">${escapeHtml(def.summary)}</div>
             <div class="reagent-cta-strip">
-              <span>INFUSE OPTICAL LAW</span>
+              <span>TAP TO INFUSE</span>
               <span class="reagent-cta-arrow">✦</span>
             </div>
           </button>
@@ -749,7 +750,7 @@ export class UIManager {
         const statusMark = isEquipped
           ? '<span class="swatch-badge equipped" aria-label="Equipped">✦</span>'
           : !isUnlocked
-            ? '<span class="swatch-badge locked" aria-label="Locked"></span>'
+            ? `<span class="swatch-badge locked" aria-label="Locked"><svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="7.2" width="9" height="6.8" rx="1.2"/><path d="M5.5 7.2V5.2a2.5 2.5 0 0 1 5 0v2"/></svg></span>`
             : '';
         return `
           <button
@@ -773,7 +774,10 @@ export class UIManager {
             <h2 class="atelier-title">ATELIER</h2>
             <span class="atelier-essence">✦ ${save.essences.toLocaleString()}</span>
           </div>
-          <button class="blade-btn blade-secondary blade-compact" data-action="close">DONE</button>
+          <div class="utility-row">
+            ${(window as unknown as { NewtonAndroid?: { openLiveWallpaperPicker?: () => void } }).NewtonAndroid?.openLiveWallpaperPicker ? '<button class="blade-btn blade-compact" data-action="android-wallpaper">SET WALLPAPER</button>' : ''}
+            <button class="blade-btn blade-secondary blade-compact" data-action="close">DONE</button>
+          </div>
         </div>
 
         <!-- Open ~65% transparent showcase window: touch/ripple the live 3D ring unobstructed! -->
@@ -801,6 +805,11 @@ export class UIManager {
     `;
 
     this.bindAction('close', () => this.controller.closeOverlay());
+    this.bindAction('android-wallpaper', () => {
+      const bridge = (window as unknown as { NewtonAndroid?: { openLiveWallpaperPicker?: () => void; syncWallpaperTheme?: (t: string) => void } }).NewtonAndroid;
+      bridge?.syncWallpaperTheme?.(activeTheme.id);
+      bridge?.openLiveWallpaperPicker?.();
+    });
 
     this.screenContainer.querySelectorAll<HTMLElement>('[data-theme-preview]').forEach((btn) => {
       btn.addEventListener('click', () => {

@@ -126,14 +126,15 @@ void main() {
   float bezelShadow = 1.0 - 0.62 * exp(-pow((r - 0.96) / 0.13, 2.0));
   darkBasalt *= bezelShadow;
 
-  // Refracted chromatic caustics projected onto the sunken floor (visible beneath & around tilted 3D ring)
-  float apertureMask = 1.0 - smoothstep(0.88, 1.16, r);
+  // Refracted chromatic caustics projected onto the sunken floor with smooth circular fade
+  // strictly inside r < 0.95 so the square fluid texture boundary NEVER clips visibly!
+  float apertureMask = 1.0 - smoothstep(0.54, 0.93, r);
   vec3 caustics = causticSample(arenaPos) * apertureMask;
 
-  // Wide seamless darkroom vignette blending smoothly into exponential cathedral fog (ZERO cutoff seams!)
-  float vignette = smoothstep(16.5, 2.8, distM);
-  vec3 fogCol = uFloorTint * 0.22;
-  vec3 col = mix(fogCol, darkBasalt + caustics * 0.65, vignette);
+  // Wide seamless darkroom vignette blending smoothly to pure #000000 (ZERO circular floor edge!)
+  float vignette = smoothstep(8.4, 2.2, distM);
+  vec3 fogCol = vec3(0.008, 0.005, 0.014);
+  vec3 col = mix(fogCol, darkBasalt + caustics * 0.68, vignette);
 
   gl_FragColor = vec4(col, 1.0);
 }
