@@ -1,0 +1,113 @@
+import { getReagentById } from '../contracts/catalog';
+import type { ReagentId } from '../contracts/types';
+
+export interface CompiledPhysicsStats {
+  tearExpandScale: number;
+  stitchLightningDamage: number;
+  pearlDoubleWave: boolean;
+  crestPushPower: number;
+  causticBurnDps: number;
+  prismRicochetCount: number;
+  pinGravityPull: number;
+  shredScoreMultiplier: number;
+  silverDrainResist: number;
+  shredPearlRefill: number;
+  stitchRadiusBonus: number;
+  metaDurationSec: number;
+  dewExplodeRadius: number;
+  wakeDrainEfficiency: number;
+  emeraldSlowBoost: number;
+  stitchHealAmount: number;
+  pearlRadiusScale: number;
+  maxPearls: number;
+  rimGraceShield: boolean;
+  rimShredRadiusBonus: number;
+  thermalShield: boolean;
+  goldWaveSpeedBonus: number;
+  bossDamageBonus: number;
+  zeroPointSurge: boolean;
+}
+
+export const BASE_PHYSICS_STATS: CompiledPhysicsStats = {
+  tearExpandScale: 1.0,
+  stitchLightningDamage: 0,
+  pearlDoubleWave: false,
+  crestPushPower: 1.0,
+  causticBurnDps: 0,
+  prismRicochetCount: 0,
+  pinGravityPull: 0,
+  shredScoreMultiplier: 1.0,
+  silverDrainResist: 0,
+  shredPearlRefill: 0.28,
+  stitchRadiusBonus: 0,
+  metaDurationSec: 1.8,
+  dewExplodeRadius: 0,
+  wakeDrainEfficiency: 1.0,
+  emeraldSlowBoost: 0,
+  stitchHealAmount: 140,
+  pearlRadiusScale: 1.0,
+  maxPearls: 3,
+  rimGraceShield: false,
+  rimShredRadiusBonus: 0,
+  thermalShield: false,
+  goldWaveSpeedBonus: 0,
+  bossDamageBonus: 0,
+  zeroPointSurge: false,
+};
+
+export function compileReagentStats(reagentIds: ReagentId[]): CompiledPhysicsStats {
+  const stats: CompiledPhysicsStats = { ...BASE_PHYSICS_STATS };
+
+  for (const id of reagentIds) {
+    const def = getReagentById(id);
+    const m = def.modifiers;
+    if (m.tearExpandScale !== undefined) stats.tearExpandScale *= m.tearExpandScale;
+    if (m.stitchLightningDamage !== undefined) stats.stitchLightningDamage += m.stitchLightningDamage;
+    if (m.pearlDoubleWave) stats.pearlDoubleWave = true;
+    if (m.crestPushPower !== undefined) stats.crestPushPower *= m.crestPushPower;
+    if (m.causticBurnDps !== undefined) stats.causticBurnDps += m.causticBurnDps;
+    if (m.prismRicochetCount !== undefined) stats.prismRicochetCount += m.prismRicochetCount;
+    if (m.pinGravityPull !== undefined) stats.pinGravityPull += m.pinGravityPull;
+    if (m.shredScoreMultiplier !== undefined) stats.shredScoreMultiplier *= m.shredScoreMultiplier;
+    if (m.silverDrainResist !== undefined) {
+      stats.silverDrainResist = Math.min(0.8, stats.silverDrainResist + m.silverDrainResist);
+    }
+    if (m.shredPearlRefill !== undefined) stats.shredPearlRefill += m.shredPearlRefill;
+    if (m.stitchRadiusBonus !== undefined) stats.stitchRadiusBonus += m.stitchRadiusBonus;
+    if (m.metaFlashBonusSec !== undefined) stats.metaDurationSec += m.metaFlashBonusSec;
+    if (m.dewExplodeRadius !== undefined) stats.dewExplodeRadius = Math.max(stats.dewExplodeRadius, m.dewExplodeRadius);
+    if (m.wakeDrainEfficiency !== undefined) stats.wakeDrainEfficiency *= m.wakeDrainEfficiency;
+    if (m.emeraldSlowBoost !== undefined) stats.emeraldSlowBoost = Math.min(0.65, stats.emeraldSlowBoost + m.emeraldSlowBoost);
+    if (m.stitchHealAmount !== undefined) stats.stitchHealAmount += m.stitchHealAmount;
+    if (m.pearlRadiusScale !== undefined) stats.pearlRadiusScale *= m.pearlRadiusScale;
+    if (m.pearlMaxChargesBonus !== undefined) stats.maxPearls += m.pearlMaxChargesBonus;
+    if (m.rimGraceShield) stats.rimGraceShield = true;
+    if (m.rimShredRadiusBonus !== undefined) stats.rimShredRadiusBonus += m.rimShredRadiusBonus;
+    if (m.thermalShield) stats.thermalShield = true;
+    if (m.goldWaveSpeedBonus !== undefined) stats.goldWaveSpeedBonus += m.goldWaveSpeedBonus;
+    if (m.bossDamageBonus !== undefined) stats.bossDamageBonus += m.bossDamageBonus;
+    if (m.zeroPointSurge) stats.zeroPointSurge = true;
+  }
+
+  stats.tearExpandScale = Math.max(0.32, stats.tearExpandScale);
+  return stats;
+}
+
+export function computeShredPoints(chainCount: number, scoreMultiplier: number): number {
+  const clamped = Math.max(1, Math.min(8, chainCount));
+  const cascadeMult = Math.pow(2, Math.min(3, clamped - 1)); // 1x, 2x, 4x, 8x
+  return Math.round(350 * cascadeMult * scoreMultiplier);
+}
+
+export function computeChamberStars(
+  score: number,
+  bestChain: number,
+  zeroPop: boolean,
+  parScore: number,
+  parChain: number
+): 1 | 2 | 3 {
+  let stars: 1 | 2 | 3 = 1;
+  if (score >= parScore * 0.85 || bestChain >= parChain) stars = 2;
+  if (score >= parScore && (bestChain >= parChain || zeroPop)) stars = 3;
+  return stars;
+}
