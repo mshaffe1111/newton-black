@@ -1807,6 +1807,16 @@ button {
    CEREMONIES (PAUSE / VICTORY / DEFEAT)
    ========================================================= */
 
+.victory-backdrop {
+  background: radial-gradient(
+    circle at 50% 45%,
+    rgba(24, 14, 34, 0.42) 0%,
+    rgba(8, 5, 16, 0.72) 62%,
+    rgba(4, 2, 10, 0.88) 100%
+  );
+  backdrop-filter: blur(5px);
+}
+
 .ceremony-panel {
   width: 100%;
   max-width: 560px;

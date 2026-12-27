@@ -977,22 +977,23 @@ export class UIManager {
       .map((n) => `<span class="star ${hud.earnedStars >= n ? 'earned' : ''}">★</span>`)
       .join('');
 
+    const isCampaignFinale = hud.mode === 'campaign' && hud.chamber.index >= CHAMBERS.length;
     const nextLabel =
       hud.mode === 'endless'
         ? 'DRAFT REAGENT • NEXT WAVE'
         : hud.mode === 'daily'
           ? 'RETURN TO TITLE'
-          : hud.chamber.index < CHAMBERS.length
+          : !isCampaignFinale
             ? hud.chamber.chamberInAct < 5
               ? 'DRAFT REAGENT & CONTINUE'
               : 'ENTER NEXT ACT'
-            : 'OPEN ATLAS';
+            : 'ENTER ENDLESS';
 
     this.screenContainer.innerHTML = `
-      <div class="overlay-backdrop">
+      <div class="overlay-backdrop victory-backdrop">
         <div class="ceremony-panel">
           <div class="overlay-kicker">${escapeHtml(hud.chamber.name)} • HARMONY PRESERVED</div>
-          <h2 class="overlay-title">CHAMBER MASTERED</h2>
+          <h2 class="overlay-title">${isCampaignFinale ? 'CATHEDRAL MASTERED' : 'CHAMBER MASTERED'}</h2>
           <div class="ceremony-stars" aria-label="${hud.earnedStars} of 3 Mastery Stars">${starsHtml}</div>
           <div class="ceremony-stats">
             <div class="ceremony-stat">
@@ -1021,7 +1022,10 @@ export class UIManager {
       </div>
     `;
 
-    this.bindAction('victory-next', () => this.controller.advanceFromVictory());
+    this.bindAction('victory-next', () => {
+      if (isCampaignFinale) this.controller.startEndless();
+      else this.controller.advanceFromVictory();
+    });
     this.bindAction('restart', () => this.controller.restartChamber());
     this.bindAction('atlas', () => this.controller.openAtlas());
   }
