@@ -852,38 +852,57 @@ def build_chamber_split():
                              emissive=(0.26, 0.32, 0.44))
 
     b_main = MeshBuilder()
-    p, idx, uv = make_lathe(CHAMBER_MOLDING, segments=80, closed_profile=True, uv_u_scale=2.0)
+    p, idx, uv = make_lathe(CHAMBER_MOLDING, segments=128, closed_profile=True, uv_u_scale=2.0)
     b_main.add_mesh(p, idx, uv)
 
     b_trim = MeshBuilder()
-    add_micrometer_ticks(b_trim, 32, 1.105, 0.072)
+    add_micrometer_ticks(b_trim, 36, 1.105, 0.072)
     add_cardinal_brackets(b_main, b_trim, count=4, radius=1.148, angle_offset=math.pi / 4.0)
 
-    # Sculpted satin-champagne interferometer divider bridge spanning North-South (along Z)
-    for side in (-1, 1):
-        spine = [
-            [0.0, 0.04, side * 1.08],
-            [0.0, 0.08, side * 0.76],
-            [0.0, 0.06, side * 0.46],
-            [0.0, 0.025, side * 0.26],
-        ]
-        p, idx, uv = make_tube(spine, [0.038, 0.028, 0.024, 0.020], radial_segs=8)
-        b_trim.add_mesh(p, idx, uv)
-        pb, ib, uvb = make_beveled_prism(sides=8, radius=0.044, height=0.082, bevel=0.011)
-        pb = transform_pts(pb, translate=[0.0, 0.02, side * 0.26])
+    # Sculpted Twin-Vessel Gilded Brass Optical Aqueduct Bridge spanning North-South (along Z)
+    # 2 abutment piers (z = +-0.98) + 2 inner arch piers (z = +-0.34) with octagonal brass capitals
+    for pz, prad, ph in [(-0.98, 0.056, 0.13), (-0.34, 0.048, 0.115), (0.34, 0.048, 0.115), (0.98, 0.056, 0.13)]:
+        pb, ib, uvb = make_beveled_prism(sides=8, radius=prad, height=ph, bevel=0.012)
+        pb = transform_pts(pb, translate=[0.0, ph * 0.42, pz])
         b_main.add_mesh(pb, ib, uvb, flat=True)
+        pc, ic, uvc = make_beveled_prism(sides=8, radius=prad * 1.18, height=0.024, bevel=0.006)
+        pc = transform_pts(pc, translate=[0.0, ph * 0.96, pz])
+        b_trim.add_mesh(pc, ic, uvc, flat=True)
 
-    arch_pts = []
-    for k in range(15):
-        t = k / 14.0
-        z = -0.26 + 0.52 * t
-        y = 0.04 + 0.14 * math.sin(t * math.pi)
-        arch_pts.append([0.0, y, z])
-    pa, ia, uva = make_tube(arch_pts, 0.013, radial_segs=8)
-    b_trim.add_mesh(pa, ia, uva)
+    # Twin flanking parabolic aqueduct arch spans (North & South) + twin gilded aqueduct deck rails
+    for side in (-1.0, 1.0):
+        z_a, z_b = side * 0.34, side * 0.98
+        for rail_x in (-0.028, 0.028):
+            arch_pts = []
+            for k in range(13):
+                t = k / 12.0
+                zz = z_a + (z_b - z_a) * t
+                yy = 0.068 + 0.088 * math.sin(t * math.pi)
+                arch_pts.append([rail_x, yy, zz])
+            pa, ia, uva = make_tube(arch_pts, 0.015, radial_segs=8)
+            b_trim.add_mesh(pa, ia, uva)
+        # Upper deck chord bar linking abutment to central pier
+        pd, id_, uvd = make_beveled_bar(length=0.64, width=0.072, height=0.022, bevel=0.006)
+        pd = transform_pts(pd, rot=rot_y(math.pi / 2.0), translate=[0.0, 0.152, side * 0.66])
+        b_trim.add_mesh(pd, id_, uvd, flat=True)
+
+    # Soaring central interferometer crown arch (z in [-0.34, +0.34]) + miniature astrolabe oculus ring
+    for rail_x in (-0.026, 0.026):
+        c_pts = []
+        for k in range(17):
+            t = k / 16.0
+            zz = -0.34 + 0.68 * t
+            yy = 0.082 + 0.165 * math.sin(t * math.pi)
+            c_pts.append([rail_x, yy, zz])
+        pc, ic, uvc = make_tube(c_pts, 0.016, radial_segs=8)
+        b_trim.add_mesh(pc, ic, uvc)
+
+    po, io, uvo = make_torus_ring(major_r=0.086, minor_r=0.014, major_segs=32, minor_segs=8)
+    po = transform_pts(po, rot=rot_z(math.pi / 2.0), translate=[0.0, 0.255, 0.0])
+    b_trim.add_mesh(po, io, uvo)
 
     b_glow = MeshBuilder()
-    p, idx, uv = make_torus_ring(major_r=0.996, minor_r=0.008, major_segs=80, minor_segs=8)
+    p, idx, uv = make_torus_ring(major_r=0.996, minor_r=0.008, major_segs=128, minor_segs=8)
     p = transform_pts(p, translate=[0, 0.017, 0])
     b_glow.add_mesh(p, idx, uv)
 
@@ -1964,22 +1983,8 @@ def build_boss_absolute_zero():
     pc = transform_pts(pc, translate=[0, 0.94, 0])
     b_void.add_mesh(pc, ic, uvc, flat=False)
 
-    # Deep 3D Warped Gravitational Vortex Funnel plunging DOWN into the liquid membrane (y = +0.34 -> -0.42)
-    funnel_prof = [
-        (1.48,  0.26),
-        (1.16,  0.14),
-        (0.84, -0.02),
-        (0.56, -0.22),
-        (0.32, -0.44),
-        (0.28, -0.44),
-        (0.50, -0.24),
-        (0.78, -0.05),
-        (1.10,  0.10),
-        (1.44,  0.21),
-    ]
-    pf, if_, uvf = make_lathe(funnel_prof, segments=48, closed_profile=True)
-    b_outer.add_mesh(pf, if_, uvf, flat=False)
-
+    # Pure Floating Relativistic Singularity (solid brass bowl deleted so Boss 5 Relic floats cleanly
+    # inside its open champagne-gold orbital rings while the GPU shader warps the 3D gravity funnel!)
     # 16 Staggered 3D Inclined Orbital Accretion Shards spiraling around the singularity in dramatic 3D perspective!
     for i in range(16):
         ang = i * (2.0 * math.pi / 16.0)
@@ -2021,6 +2026,194 @@ def build_boss_absolute_zero():
     sc.write_glb(OUT_DIR / "boss_absolute_zero.glb")
 
 
+def build_enemy_manta():
+    """Wave-Surfer Manta: sleek gilded-sapphire origami manta ray with articulated flapping wing_left & wing_right."""
+    sc = GlbScene()
+    m_body = sc.add_material("manta_sapphire", (0.08, 0.24, 0.76, 1.0), metallic=0.62, roughness=0.16)
+    m_gold = sc.add_material("manta_gold", (0.94, 0.78, 0.36, 1.0), metallic=0.95, roughness=0.14)
+    m_core = sc.add_material("manta_prism", (0.20, 0.92, 1.0, 1.0), metallic=0.15, roughness=0.05,
+                             emissive=(0.14, 0.76, 0.96))
+
+    b_body = MeshBuilder()
+    b_left = MeshBuilder()
+    b_right = MeshBuilder()
+    b_core = MeshBuilder()
+
+    # Sleek diamond-chevron aerodynamic fuselage oriented forward along +Z
+    hull_prof = [
+        (0.01, -0.14), (0.30, -0.09), (0.44, 0.02), (0.34, 0.16), (0.16, 0.24), (0.01, 0.27)
+    ]
+    ph, ih, uvh = make_lathe(hull_prof, segments=10, uv_u_scale=2.0)
+    ph = transform_pts(ph, scale=[0.88, 0.85, 1.48], translate=[0, 0.22, 0.08])
+    b_body.add_mesh(ph, ih, uvh, flat=False)
+
+    # Dual cephalic front feeding fins + sleek sweeping whip tail along -Z
+    for side in (-1.0, 1.0):
+        cep_pts = [
+            [side * 0.18, 0.20, 0.52],
+            [side * 0.28, 0.18, 0.78],
+            [side * 0.20, 0.22, 0.98],
+        ]
+        pc, ic, uvc = make_tube(cep_pts, [0.068, 0.048, 0.018], radial_segs=6)
+        b_body.add_mesh(pc, ic, uvc)
+
+    tail_pts = [
+        [0.0, 0.21, -0.46],
+        [0.0, 0.24, -0.92],
+        [0.0, 0.19, -1.36],
+        [0.0, 0.22, -1.72],
+    ]
+    pt, it, uvt = make_tube(tail_pts, [0.088, 0.052, 0.026, 0.010], radial_segs=6)
+    b_body.add_mesh(pt, it, uvt)
+
+    # Articulated Origami Swept Delta Wingtips (wing_left & wing_right) with gilded leading edge!
+    def build_origami_wing(builder: MeshBuilder, side: float):
+        # 3-segment swept origami wing blade from shoulder x=0.22 out to tip x=1.42
+        wing_specs = [
+            (0.46, 0.22, 0.08, 0.72, 0.44, 0.085, 0.12),
+            (0.84, 0.24, -0.06, 0.56, 0.34, 0.068, 0.20),
+            (1.22, 0.28, -0.24, 0.48, 0.22, 0.048, 0.28),
+        ]
+        for wx, wy, wz, wlen, wwid, wh, yaw in wing_specs:
+            pw, iw, uvw = make_beveled_bar(length=wlen, width=wwid, height=wh, bevel=0.018, taper=0.35)
+            pw = transform_pts(pw, rot=rot_y(-side * yaw) @ rot_z(side * 0.06), translate=[side * wx, wy, wz])
+            builder.add_mesh(pw, iw, uvw, flat=True)
+        # Gilded origami spine rib along leading edge
+        rib_pts = [
+            [side * 0.24, 0.24, 0.36],
+            [side * 0.76, 0.27, 0.14],
+            [side * 1.44, 0.31, -0.28],
+        ]
+        pr, ir, uvr = make_tube(rib_pts, [0.042, 0.032, 0.014], radial_segs=6)
+        builder.add_mesh(pr, ir, uvr)
+
+    build_origami_wing(b_left, -1.0)
+    build_origami_wing(b_right, 1.0)
+
+    # Dorsal inlaid diamond prism crystal core
+    pcr, icr, uvcr = make_crystal(sides=6, radius=0.26, height_top=0.20, height_bot=0.10, girdle=0.05)
+    pcr = transform_pts(pcr, scale=[0.95, 1.0, 1.35], translate=[0, 0.38, 0.08])
+    b_core.add_mesh(pcr, icr, uvcr, flat=True)
+
+    sc.add_part("body", b_body, m_body)
+    sc.add_part("wing_left", b_left, m_gold)
+    sc.add_part("wing_right", b_right, m_gold)
+    sc.add_part("prism_core", b_core, m_core)
+    sc.write_glb(OUT_DIR / "enemy_manta.glb")
+
+
+def build_enemy_weaver():
+    """Silk Weaver: sculpted jade-and-gold mechanical loom-spider with rotating spinneret_crown."""
+    sc = GlbScene()
+    m_jade = sc.add_material("weaver_jade", (0.06, 0.48, 0.34, 1.0), metallic=0.45, roughness=0.16)
+    m_gold = sc.add_material("weaver_gold", (0.94, 0.78, 0.38, 1.0), metallic=0.95, roughness=0.16)
+    m_core = sc.add_material("weaver_prism", (1.0, 0.88, 0.36, 1.0), metallic=0.18, roughness=0.06,
+                             emissive=(0.90, 0.72, 0.22))
+
+    b_body = MeshBuilder()
+    b_legs_a = MeshBuilder()
+    b_legs_b = MeshBuilder()
+    b_crown = MeshBuilder()
+    b_core = MeshBuilder()
+
+    # Fluted octagonal jade loom carapace + tapered spinneret abdomen
+    body_prof = [
+        (0.01, 0.06), (0.36, 0.10), (0.50, 0.26), (0.46, 0.44), (0.28, 0.54), (0.01, 0.56)
+    ]
+    pb, ib, uvb = make_lathe(body_prof, segments=8, uv_u_scale=2.0)
+    pb = transform_pts(pb, scale=[0.92, 0.92, 1.24])
+    b_body.add_mesh(pb, ib, uvb, flat=False)
+
+    # 6 slender gilded mechanical caliper legs (alternating legs_a / legs_b tripod gait)
+    leg_angles = [-0.55, 0.0, 0.55]
+    for side_idx, side in enumerate((-1.0, 1.0)):
+        for li, a_off in enumerate(leg_angles):
+            ca = math.cos(a_off)
+            sa = math.sin(a_off)
+            p0 = [side * 0.36, 0.28, sa * 0.34]
+            p1 = [side * 0.68, 0.54, sa * 0.52]
+            p2 = [side * 0.96, 0.26, sa * 0.68]
+            p3 = [side * 1.12, 0.02, sa * 0.76]
+            pl, il, uvl = make_curved_leg(p0, p1, p2, p3, r_start=0.056, r_mid=0.040, r_tip=0.014, steps=12)
+            target = b_legs_a if ((side_idx + li) % 2 == 0) else b_legs_b
+            target.add_mesh(pl, il, uvl)
+
+    # Rotating golden 6-spoke loom spinneret crown perched atop the carapace
+    rc, irc, uvrc = make_torus_ring(major_r=0.38, minor_r=0.036, major_segs=32, minor_segs=8)
+    rc = transform_pts(rc, translate=[0, 0.58, -0.06])
+    b_crown.add_mesh(rc, irc, uvrc)
+    for k in range(6):
+        ang = k * math.pi / 3.0
+        ps, is_, uvs = make_beveled_bar(length=0.38, width=0.042, height=0.034, bevel=0.008)
+        ps = transform_pts(ps, rot=rot_y(ang), translate=[math.cos(ang) * 0.19, 0.58, -0.06 + math.sin(ang) * 0.19])
+        b_crown.add_mesh(ps, is_, uvs, flat=True)
+
+    # Luminous golden silk prism lens inside the loom crown
+    pcr, icr, uvcr = make_crystal(sides=8, radius=0.22, height_top=0.28, height_bot=0.14, girdle=0.06)
+    pcr = transform_pts(pcr, translate=[0, 0.56, -0.06])
+    b_core.add_mesh(pcr, icr, uvcr, flat=True)
+
+    sc.add_part("body", b_body, m_jade)
+    sc.add_part("legs_a", b_legs_a, m_gold)
+    sc.add_part("legs_b", b_legs_b, m_gold)
+    sc.add_part("spinneret_crown", b_crown, m_gold)
+    sc.add_part("prism_core", b_core, m_core)
+    sc.write_glb(OUT_DIR / "enemy_weaver.glb")
+
+
+def build_enemy_mimic():
+    """Dew Mimic: disguised golden Dew Orb shell that dramatically splits open into ruby crystalline jaws."""
+    sc = GlbScene()
+    m_gold = sc.add_material("mimic_gold_shell", (0.94, 0.78, 0.36, 1.0), metallic=0.95, roughness=0.14)
+    m_ruby = sc.add_material("mimic_ruby_jaws", (0.82, 0.08, 0.24, 1.0), metallic=0.45, roughness=0.12)
+    m_core = sc.add_material("mimic_eye_core", (1.0, 0.20, 0.38, 1.0), metallic=0.15, roughness=0.05,
+                             emissive=(0.95, 0.14, 0.32))
+
+    b_upper = MeshBuilder()
+    b_lower = MeshBuilder()
+    b_jaws = MeshBuilder()
+    b_core = MeshBuilder()
+
+    # Upper sculpted golden Dew shell hemisphere + filigree meridian arc
+    up_prof = [(0.56, 0.02), (0.54, 0.18), (0.44, 0.38), (0.24, 0.54), (0.01, 0.60)]
+    pu, iu, uvu = make_lathe(up_prof, segments=12, uv_u_scale=2.0)
+    b_upper.add_mesh(pu, iu, uvu, flat=False)
+    ru, iru, uvru = make_torus_ring(major_r=0.62, minor_r=0.042, major_segs=28, minor_segs=8)
+    ru = transform_pts(ru, translate=[0, 0.05, 0])
+    b_upper.add_mesh(ru, iru, uvru)
+
+    # Lower sculpted golden Dew shell hemisphere + lower filigree ring
+    lo_prof = [(0.01, -0.56), (0.24, -0.50), (0.44, -0.34), (0.54, -0.16), (0.56, -0.02)]
+    pl, il, uvl = make_lathe(lo_prof, segments=12, uv_u_scale=2.0)
+    b_lower.add_mesh(pl, il, uvl, flat=False)
+    rl, irl, uvrl = make_torus_ring(major_r=0.62, minor_r=0.042, major_segs=28, minor_segs=8)
+    rl = transform_pts(rl, translate=[0, -0.05, 0])
+    b_lower.add_mesh(rl, irl, uvrl)
+
+    # 8 Faceted Ruby Crystalline Jaws ringing the inner maw (revealed explosively when sprung!)
+    for i in range(8):
+        ang = i * (2.0 * math.pi / 8.0)
+        ca, sa = math.cos(ang), math.sin(ang)
+        pf, if_, uvf = make_crystal(sides=4, radius=0.082, height_top=0.26, height_bot=0.06, girdle=0.03)
+        y_dir = 1.0 if i % 2 == 0 else -1.0
+        pf = transform_pts(
+            pf,
+            rot=rot_y(-ang) @ rot_z(y_dir * 0.45),
+            translate=[ca * 0.44, y_dir * 0.14, sa * 0.44],
+        )
+        b_jaws.add_mesh(pf, if_, uvf, flat=True)
+
+    # Burning crimson-ruby predator eye core nested inside the maw
+    pcr, icr, uvcr = make_crystal(sides=10, radius=0.34, height_top=0.36, height_bot=0.34, girdle=0.09)
+    b_core.add_mesh(pcr, icr, uvcr, flat=False)
+
+    sc.add_part("shell_upper", b_upper, m_gold)
+    sc.add_part("shell_lower", b_lower, m_gold)
+    sc.add_part("jaws_ruby", b_jaws, m_ruby)
+    sc.add_part("prism_core", b_core, m_core)
+    sc.write_glb(OUT_DIR / "enemy_mimic.glb")
+
+
 # =============================================================================
 # Build All & Binary Verification
 # =============================================================================
@@ -2041,6 +2234,9 @@ BUILDERS = [
     ("enemy_sentinel.glb", build_enemy_sentinel),
     ("enemy_skimmer.glb", build_enemy_skimmer),
     ("enemy_mite.glb", build_enemy_mite),
+    ("enemy_manta.glb", build_enemy_manta),
+    ("enemy_weaver.glb", build_enemy_weaver),
+    ("enemy_mimic.glb", build_enemy_mimic),
     ("boss_broodmother.glb", build_boss_broodmother),
     ("boss_helios.glb", build_boss_helios),
     ("boss_lung.glb", build_boss_lung),

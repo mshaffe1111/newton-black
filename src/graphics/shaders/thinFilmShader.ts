@@ -16,6 +16,11 @@ uniform float uArenaRadius;
 uniform float uCatenoidCurvature;
 uniform float uIsCatenoidFrame;
 uniform vec4 uBossDome; // (bx, by, radius, height: >0 pressurized dome, <0 Boss 5 gravity funnel)
+uniform vec4 uBubblePos; // (bx, by, radius, active01) 3D Bubble-Lift liquid pedestal
+uniform vec4 uLassoGlow; // (cx, cy, radius, strength01) Closing Bubble-Lasso golden tension cup
+uniform vec4 uThermalRing; // (radius, intensity, inhalingFlag, 0) Boss 3 Thermal Inhale/Exhale wave
+uniform float uAudioBass;
+uniform float uBeatPulse;
 
 varying vec2 vUv;
 varying vec2 vArenaPos;
@@ -83,7 +88,42 @@ float computeHeight(vec2 arenaPos, out float rawWave) {
     }
   }
 
-  return waveY + ridgeRelief + breath + sag + rimCurl + catenoidY + domeY;
+  // Sympathetic Audio FFT radial capillary standing wave breath
+  float audioSwell = sin(r * 12.5 - uTime * 4.6) * (uAudioBass * 0.016 + uBeatPulse * 0.030) * edgeDamp;
+
+  // 3D Bubble-Lift Liquid Pedestal: smooth catenoid meniscus crown pulled UPWARD beneath inflating bubble!
+  float bubbleLiftY = 0.0;
+  if (uBubblePos.w > 0.01) {
+    float bRad = max(0.10, uBubblePos.z);
+    float dB = length(arenaPos - uBubblePos.xy) / bRad;
+    float pedestalCore = exp(-dB * dB * 1.85) * 0.22;
+    float ddRim = (dB - 0.92) / 0.24;
+    float meniscusCrown = exp(-(ddRim * ddRim)) * 0.14;
+    bubbleLiftY = (pedestalCore + meniscusCrown) * uBubblePos.w * edgeDamp;
+  }
+
+  // Closing Bubble-Lasso surface-tension gathering rim (liquid begins cupping upward before lift-off!)
+  float lassoLiftY = 0.0;
+  if (uLassoGlow.w > 0.01) {
+    float lRad = max(0.09, uLassoGlow.z);
+    float dL = length(arenaPos - uLassoGlow.xy) / lRad;
+    float ldRim = (dL - 0.95) / 0.22;
+    float rimGather = exp(-(ldRim * ldRim)) * 0.055;
+    float innerCup = exp(-dL * dL * 2.2) * 0.032;
+    lassoLiftY = (rimGather + innerCup) * uLassoGlow.w * edgeDamp;
+  }
+
+  // Boss 3 Glassblower's Lung 3D circular Thermal Inhale/Exhale wave swell
+  float thermalY = 0.0;
+  if (uThermalRing.y > 0.01) {
+    float tRad = max(0.05, uThermalRing.x);
+    float td = (r - tRad) / 0.095;
+    float tBand = exp(-(td * td));
+    float dirSign = uThermalRing.z > 0.5 ? -0.075 : 0.125;
+    thermalY = tBand * dirSign * uThermalRing.y * edgeDamp;
+  }
+
+  return waveY + ridgeRelief + breath + audioSwell + sag + rimCurl + catenoidY + domeY + bubbleLiftY + lassoLiftY + thermalY;
 }
 
 void main() {
@@ -155,6 +195,14 @@ uniform float uZoneActive;    // 0..1 Tetris-Effect PRISM ZONE fever state
 uniform float uWorldShift;    // 0..1 smooth 0.72s World-Shift prismatic transition bloom
 uniform vec4 uReagentStyle;   // (frost, goldMetal, tesla, voidLens)
 uniform vec4 uFocalSpot;      // (fx, fy, radius, active01) Act 1 Solar Scorch / Act 5 Eclipse focal spot
+uniform vec4 uBubblePos;      // (bx, by, radius, active01) 3D Bubble-Lift circular meniscus crown
+uniform vec4 uLassoGlow;      // (cx, cy, radius, strength01) Loop-tracing golden tension ring
+uniform vec4 uThermalRing;    // (radius, intensity, inhalingFlag, 0) Boss 3 Thermal Inhale/Exhale ring
+uniform float uSplitBridge;   // 0..1 Split-Film Twin-Vessel optical aqueduct meniscus highlight
+uniform float uAudioBass;     // 0..1 live WebAudio FFT bass resonance
+uniform float uBeatPulse;     // 0..1 live WebAudio FFT beat pulse
+uniform float uVortexSpin;    // 0..1 Boss 5 Phase 3 relativistic event-horizon swirl
+uniform vec4 uRivalPos;       // (rx, ry, radius, active01) Boss 4 Rival Sovereign calligraphy glow
 uniform vec3 uTouchPos;       // (tx, ty, active01)
 
 varying vec2 vUv;
@@ -288,11 +336,12 @@ vec3 macroSoapInterference(
   float sin2Theta = max(0.0, 1.0 - cosThetaView * cosThetaView);
   float cosThetaT = sqrt(max(0.10, 1.0 - sin2Theta / (nFilm * nFilm)));
 
-  // Slow luxury pearl-skylight iridescence breath + PRISM ZONE & World-Shift optical sweep
+  // Slow luxury pearl-skylight iridescence breath + Audio FFT harmonic pulse + PRISM ZONE & World-Shift sweep
   float idleBreathShift = sin(uTime * 0.52 + length(vArenaPos) * 1.4) * 18.0;
+  float audioOpdShift = (uAudioBass * 18.0 + uBeatPulse * 26.0) * (0.65 + 0.35 * cos(length(vArenaPos) * 7.5 - uTime * 3.8));
   float overdriveShift = sin(uTime * 5.2 - length(vArenaPos) * 5.4) * 44.0 * fever;
   float worldSweepShift = uWorldShift * 95.0;
-  float opd = 2.0 * nFilm * max(0.0, dNm) * cosThetaT + uSpectralShift + idleBreathShift + overdriveShift + worldSweepShift;
+  float opd = 2.0 * nFilm * max(0.0, dNm) * cosThetaT + uSpectralShift + idleBreathShift + audioOpdShift + overdriveShift + worldSweepShift;
 
   vec3 lambda = vec3(628.0, 532.0, 452.0);
   vec3 phase = (3.14159265 * opd) / lambda;
@@ -394,6 +443,20 @@ void main() {
   if (sdf > 0.004) discard;
 
   vec2 uv = clamp(vUv, uTexelSize * 1.5, 1.0 - uTexelSize * 1.5);
+  // Boss 5 Phase 3 relativistic event-horizon inward spiral distortion around the gravity funnel!
+  float vortexShear = 0.0;
+  if (uVortexSpin > 0.005) {
+    vec2 vCenter = uBossDome.z > 0.01 ? uBossDome.xy : vec2(0.0);
+    vec2 vRel = vArenaPos - vCenter;
+    float vR = length(vRel);
+    float swirlEnv = exp(-vR * 2.1) * uVortexSpin;
+    float swirlAng = swirlEnv * (1.35 + 0.25 * sin(uTime * 3.0 - vR * 8.0));
+    float cs = cos(swirlAng);
+    float sn = sin(swirlAng);
+    vec2 twistedArena = vCenter + vec2(vRel.x * cs - vRel.y * sn, vRel.x * sn + vRel.y * cs);
+    uv = clamp(twistedArena * 0.5 + 0.5, uTexelSize * 1.5, 1.0 - uTexelSize * 1.5);
+    vortexShear = swirlEnv;
+  }
   vec2 stepX = vec2(uTexelSize.x * 1.25, 0.0);
   vec2 stepY = vec2(0.0, uTexelSize.y * 1.25);
 
@@ -575,8 +638,67 @@ void main() {
     vec3 rainGlint = vec3(0.36, 0.72, 1.02);
     float ringFlash = clamp(waveCurv * 0.75 + surfactant * 0.75 + surfFront * 0.55, 0.0, 1.0);
     filmCol += mix(chromaticWave, rainGlint, 0.62) * ringFlash * 0.32 * (0.45 + fresnel * 0.75);
+  } else if (uActIndex == 4 && (uBossDome.z > 0.01 || uRivalPos.w > 0.01)) {
+    // Boss 4 Rival Sovereign electric royal-amethyst/magenta ink calligraphy on liquid gold!
+    float inkMask = clamp(surfactant * 0.52 + surfFront * 0.65, 0.0, 1.0);
+    // Subtle dark-amethyst under-contrast makes the violet calligraphy pop unmistakably over sunlit gold
+    filmCol *= (1.0 - inkMask * 0.24);
+    vec3 rivalInk = mix(vec3(0.76, 0.12, 1.24), vec3(1.22, 0.24, 0.86), 0.5 + 0.5 * sin(surfPhase * 1.25));
+    filmCol += mix(chromaticWave, rivalInk, 0.82) * clamp(surfactant * 0.42 + surfFront * 0.56, 0.0, 0.82) * (0.55 + fresnel * 0.85);
   } else {
     filmCol += chromaticWave * clamp(surfactant * 0.22 + surfFront * 0.34, 0.0, 0.52) * (0.42 + fresnel * 0.85);
+  }
+
+  // Boss 4 Spectral Rival Stylus calligraphy nib aura (high-contrast royal amethyst-magenta filigree!)
+  if (uRivalPos.w > 0.01) {
+    vec2 rDelta = vArenaPos - uRivalPos.xy;
+    float rRad = max(0.06, uRivalPos.z);
+    float rDist = length(rDelta) / rRad;
+    float rAng = atan(rDelta.y, rDelta.x);
+    float rGlow = exp(-rDist * rDist * 3.0);
+    float rRing = exp(-sq((rDist - 0.92) / 0.16));
+    float rInnerRing = exp(-sq((rDist - 0.52) / 0.14));
+    float rSparks = pow(max(0.0, sin(rAng * 8.0 - uTime * 5.6)), 12.0) * rRing;
+    vec3 violetInkCol = mix(vec3(0.78, 0.16, 1.26), vec3(1.24, 0.32, 0.92), 0.5 + 0.5 * sin(rAng * 2.0 + uTime * 3.5));
+    filmCol *= (1.0 - rGlow * 0.22 * uRivalPos.w);
+    filmCol += (violetInkCol * (rGlow * 0.55 + rRing * 0.82 + rInnerRing * 0.38) +
+                vec3(1.28, 0.92, 1.38) * rSparks * 0.95) * uRivalPos.w * (1.0 - voidCut * 0.6);
+  }
+
+  // Boss 3 Glassblower's Lung Thermal Inhale/Exhale Shock Ring (fiery molten orange-gold -> icy cyan!)
+  if (uThermalRing.y > 0.01) {
+    float tRad = max(0.05, uThermalRing.x);
+    float tInt = uThermalRing.y;
+    float tAng = atan(vArenaPos.y, vArenaPos.x);
+    float tBand = exp(-sq((radial - tRad) / 0.068));
+    float tCore = exp(-sq((radial - tRad) / 0.024));
+    if (uThermalRing.z > 0.5) {
+      // Inhale: tense crystalline frost-cyan inward suction ring
+      float ribs = 0.72 + 0.28 * sin(tAng * 12.0 + uTime * 6.5);
+      vec3 frostPull = mix(vec3(0.28, 0.86, 1.18), vec3(0.86, 0.96, 1.26), tCore);
+      filmCol += frostPull * (tBand * 0.52 * ribs + tCore * 0.58) * tInt * (1.0 - voidCut * 0.55);
+    } else {
+      // Exhale: fiery molten orange-gold inner fire quenching into crisp icy cyan outer rim!
+      float quenchMix = smoothstep(0.26, 0.82, tRad);
+      vec3 moltenGold = vec3(1.28, 0.58, 0.14);
+      vec3 quenchCyan = vec3(0.32, 0.98, 1.22);
+      vec3 ringCol = mix(moltenGold, quenchCyan, quenchMix * 0.78);
+      float glassEdge = exp(-sq((radial - (tRad + 0.042)) / 0.026));
+      float heatShimmer = 0.76 + 0.24 * sin(tAng * 14.0 - uTime * 8.0);
+      filmCol += (ringCol * (tBand * 0.64 * heatShimmer + tCore * 0.78) +
+                  quenchCyan * glassEdge * 0.56) * tInt * (1.0 - voidCut * 0.55);
+    }
+  }
+
+  // Boss 5 Phase 3 Relativistic Event-Horizon Spiral Filaments around the white-gold funnel!
+  if (vortexShear > 0.01) {
+    vec2 vCenter = uBossDome.z > 0.01 ? uBossDome.xy : vec2(0.0);
+    vec2 vRel = vArenaPos - vCenter;
+    float vR = length(vRel);
+    float vAng = atan(vRel.y, vRel.x);
+    float spiralArms = pow(max(0.0, 0.5 + 0.5 * sin(vAng * 4.0 + vR * 16.0 - uTime * 5.2)), 4.0);
+    vec3 eclipseGold = mix(vec3(1.18, 0.96, 0.58), vec3(0.86, 0.90, 1.18), 0.5 + 0.5 * sin(vAng * 2.0 - uTime * 2.5));
+    filmCol += eclipseGold * spiralArms * vortexShear * 0.42 * (1.0 - voidCut * 0.5);
   }
 
   // ===========================================================================
@@ -602,6 +724,63 @@ void main() {
       focGold * (focCore * 0.38 * rays + outerLens * 0.92 + innerLens * 0.42) +
       focWhite * lensSparks * 0.95;
     filmCol += focalGlow * uFocalSpot.w * (1.0 - voidCut * 0.55);
+  }
+
+  // ===========================================================================
+  // 3D Bubble-Lift Meniscus Pedestal Crown (glistening circular detachment ring!)
+  // ===========================================================================
+  if (uBubblePos.w > 0.01) {
+    float bRad = max(0.10, uBubblePos.z);
+    vec2 bDelta = vArenaPos - uBubblePos.xy;
+    float dB = length(bDelta) / bRad;
+    float bAng = atan(bDelta.y, bDelta.x);
+    float crownRing = exp(-sq((dB - 0.96) / 0.11));
+    float innerNeck = exp(-sq((dB - 0.62) / 0.28)) * 0.24;
+    float tensionBeads = pow(max(0.0, sin(bAng * 10.0 + uTime * 3.2)), 14.0) * crownRing;
+    vec3 prismCrown = mix(
+      vec3(0.76, 0.92, 1.15),
+      vec3(1.16, 0.88, 0.44),
+      0.5 + 0.5 * sin(bAng * 3.0 - uTime * 2.8)
+    );
+    filmCol += (prismCrown * (crownRing * 0.78 + innerNeck) + vec3(1.24, 1.22, 1.32) * tensionBeads * 0.85) *
+               uBubblePos.w * (1.0 - voidCut * 0.6);
+  }
+
+  // ===========================================================================
+  // Loop-Tracing Golden Tension Halo (gathers beneath finger as Bubble-Lasso closes!)
+  // ===========================================================================
+  if (uLassoGlow.w > 0.01) {
+    float lRad = max(0.09, uLassoGlow.z);
+    vec2 lDelta = vArenaPos - uLassoGlow.xy;
+    float dL = length(lDelta) / lRad;
+    float lAng = atan(lDelta.y, lDelta.x);
+    float outerTension = exp(-sq((dL - 0.96) / 0.12));
+    float innerHalo = exp(-sq((dL - 0.72) / 0.20)) * 0.22;
+    float gatherCore = exp(-dL * dL * 2.2) * 0.15;
+    float shimmerBeads = pow(max(0.0, sin(lAng * 12.0 - uTime * 4.8)), 16.0) * outerTension;
+    float harmonicPulse = 0.78 + 0.22 * sin(uTime * 8.5 + lAng * 3.0);
+    vec3 goldTension = mix(
+      vec3(1.16, 0.84, 0.30),
+      vec3(0.78, 0.94, 1.12),
+      0.24 + 0.24 * sin(lAng * 2.0 + uTime * 3.4)
+    );
+    filmCol += (goldTension * (outerTension * 0.74 * harmonicPulse + innerHalo + gatherCore) +
+                vec3(1.28, 1.14, 0.76) * shimmerBeads * 0.82) *
+               uLassoGlow.w * (1.0 - voidCut * 0.65);
+  }
+
+  // ===========================================================================
+  // Split-Film Twin-Vessel Optical Aqueduct Meniscus Seam (auto-active on uFrameShape == 3!)
+  // ===========================================================================
+  float splitBridgeAmt = clamp(max(uSplitBridge, uFrameShape == 3 ? 1.0 : 0.0), 0.0, 1.0);
+  if (splitBridgeAmt > 0.01) {
+    float ax = abs(vArenaPos.x);
+    float meniscusRail = exp(-sq((ax - 0.056) / 0.015)) * (1.0 - smoothstep(0.78, 0.98, abs(vArenaPos.y)));
+    float centerShadow = exp(-sq(ax / 0.036)) * (1.0 - smoothstep(0.84, 0.99, abs(vArenaPos.y)));
+    float bridgeShimmer = 0.72 + 0.28 * sin(vArenaPos.y * 12.0 - uTime * 2.6);
+    filmCol *= (1.0 - centerShadow * 0.26 * splitBridgeAmt);
+    filmCol += mix(vec3(1.06, 0.84, 0.42), uKeyLightColor, 0.42) *
+               meniscusRail * bridgeShimmer * 0.46 * splitBridgeAmt * (1.0 - voidCut * 0.7);
   }
 
   // ===========================================================================
@@ -668,9 +847,9 @@ void main() {
   vec3 baseRimTint = mix(mix(uSkyHorizon, vec3(0.45, 0.56, 0.72), 0.5), zoneFire, clamp(uResonance * 0.55 + fever * 0.90, 0.0, 1.0));
   vec3 rimTint = mix(baseRimTint, vec3(1.18, 0.14, 0.12), uRimDanger);
   vec3 wetLipSpec = mix(vec3(0.92, 0.95, 1.0), uKeyLightColor, 0.35) * razorBezelLip * (0.36 + meniscusSpec * 0.85);
-  // Monumental Specular Crown Resonance strictly hugging the outer meniscus during Boss climaxes & Prism Zone
+  // Monumental Specular Crown Resonance strictly hugging the outer meniscus during Boss climaxes, Audio Beats & Prism Zone
   // (keeps central 85% crystal-clear so deep jewel enemies remain 100% readable!)
-  float bossClimax = clamp(step(0.01, abs(uBossDome.w)) * 0.45 + fever * 0.90 + uResonance * 0.35, 0.0, 1.0);
+  float bossClimax = clamp(step(0.01, abs(uBossDome.w)) * 0.45 + fever * 0.90 + uResonance * 0.35 + uBeatPulse * 0.42, 0.0, 1.0);
   float crownStanding = pow(max(0.0, 0.5 + 0.5 * cos(resAng * 12.0 - uTime * (3.2 + fever * 5.5))), 3.0);
   vec3 crownResonance = mix(uKeyLightColor, zoneFire, 0.55 + fever * 0.35) *
                         razorBezelLip * (0.18 + crownStanding * 0.65) * bossClimax;
@@ -772,6 +951,14 @@ export function createThinFilmMaterial(opticalTexture: THREE.Texture): THREE.Sha
       uWorldShift: { value: 0 },
       uReagentStyle: { value: new THREE.Vector4(0, 0, 0, 0) },
       uFocalSpot: { value: new THREE.Vector4(0, 0, 0.24, 0) },
+      uBubblePos: { value: new THREE.Vector4(0, 0, 0.22, 0) },
+      uLassoGlow: { value: new THREE.Vector4(0, 0, 0.22, 0) },
+      uThermalRing: { value: new THREE.Vector4(0, 0, 0, 0) },
+      uSplitBridge: { value: 0 },
+      uAudioBass: { value: 0 },
+      uBeatPulse: { value: 0 },
+      uVortexSpin: { value: 0 },
+      uRivalPos: { value: new THREE.Vector4(0, 0, 0.14, 0) },
       uTouchPos: { value: new THREE.Vector3(0, 0, 0) },
     },
   });

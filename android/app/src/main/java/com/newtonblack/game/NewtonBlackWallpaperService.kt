@@ -1,6 +1,11 @@
 package com.newtonblack.game
 
+import android.content.Context
 import android.content.SharedPreferences
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -29,7 +34,8 @@ class NewtonBlackWallpaperService : WallpaperService() {
     }
 
     private inner class ThinFilmEngine : Engine(),
-        SharedPreferences.OnSharedPreferenceChangeListener {
+        SharedPreferences.OnSharedPreferenceChangeListener,
+        SensorEventListener {
 
         private var renderThread: ThinFilmRenderThread? = null
         private var surfaceWidth: Int = 1
@@ -37,7 +43,15 @@ class NewtonBlackWallpaperService : WallpaperService() {
         private var lastDragRippleMs: Long = 0L
         private var lastPageOffset: Float = 0.5f
         private var lastOffsetRippleMs: Long = 0L
+        @Volatile
         private var visibleState: Boolean = false
+
+        // Battery-smart hardware gravity/accelerometer sensor (active ONLY while visible)
+        private var sensorManager: SensorManager? = null
+        private var tiltSensor: Sensor? = null
+        private var sensorRegistered: Boolean = false
+        private var filteredTiltX: Float = 0f
+        private var filteredTiltY: Float = 0f
 
         @Volatile
         private var activeTheme: AtelierThemeSpec = WallpaperPrefs.getTheme(applicationContext)
@@ -58,13 +72,62 @@ class NewtonBlackWallpaperService : WallpaperService() {
             setOffsetNotificationsEnabled(true)
             reloadPrefs()
             WallpaperPrefs.prefs(applicationContext).registerOnSharedPreferenceChangeListener(this)
+            val sm = applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            sensorManager = sm
+            tiltSensor = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+                ?: sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         }
 
         override fun onDestroy() {
+            updateSensorRegistration(false)
             WallpaperPrefs.prefs(applicationContext)
                 .unregisterOnSharedPreferenceChangeListener(this)
             stopRenderer()
             super.onDestroy()
+        }
+
+        private fun updateSensorRegistration(shouldListen: Boolean) {
+            val sm = sensorManager ?: return
+            val sensor = tiltSensor ?: return
+            if (shouldListen && !sensorRegistered) {
+                try {
+                    sensorRegistered = sm.registerListener(
+                        this,
+                        sensor,
+                        SensorManager.SENSOR_DELAY_GAME
+                    )
+                } catch (e: RuntimeException) {
+                    Log.w(TAG, "Unable to register tilt sensor", e)
+                    sensorRegistered = false
+                }
+            } else if (!shouldListen && sensorRegistered) {
+                try {
+                    sm.unregisterListener(this)
+                } catch (_: RuntimeException) {
+                    // Ignore teardown errors on vendor sensor HALs
+                }
+                sensorRegistered = false
+            }
+        }
+
+        override fun onSensorChanged(event: SensorEvent?) {
+            if (event == null || !visibleState) return
+            val type = event.sensor?.type ?: return
+            if (type != Sensor.TYPE_GRAVITY && type != Sensor.TYPE_ACCELEROMETER) return
+            val values = event.values ?: return
+            if (values.size < 2) return
+
+            // Map handheld portrait tilt into normalized [-1, 1] optical parallax vector
+            val rawX = (-values[0] / 7.2f).coerceIn(-1f, 1f)
+            val rawY = ((values[1] - 4.8f) / 6.2f).coerceIn(-1f, 1f)
+            // First-stage low-pass filter suppresses raw MEMS micro-jitter
+            filteredTiltX += (rawX - filteredTiltX) * 0.16f
+            filteredTiltY += (rawY - filteredTiltY) * 0.16f
+            renderThread?.setGyroTilt(filteredTiltX, filteredTiltY)
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+            // No-op: smooth visual parallax does not require magnetic calibration
         }
 
         override fun onSharedPreferenceChanged(
@@ -90,8 +153,10 @@ class NewtonBlackWallpaperService : WallpaperService() {
             surfaceHeight = max(1, frame.height())
             val thread = ThinFilmRenderThread(holder, surfaceWidth, surfaceHeight)
             thread.setVisible(visibleState)
+            thread.setGyroTilt(filteredTiltX, filteredTiltY)
             thread.start()
             renderThread = thread
+            updateSensorRegistration(visibleState)
         }
 
         override fun onSurfaceChanged(
@@ -107,6 +172,7 @@ class NewtonBlackWallpaperService : WallpaperService() {
         }
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
+            updateSensorRegistration(false)
             stopRenderer()
             super.onSurfaceDestroyed(holder)
         }
@@ -117,6 +183,7 @@ class NewtonBlackWallpaperService : WallpaperService() {
             if (visible) {
                 reloadPrefs()
             }
+            updateSensorRegistration(visible)
             renderThread?.setVisible(visible)
         }
 
@@ -202,6 +269,10 @@ class NewtonBlackWallpaperService : WallpaperService() {
 
             private var targetPageOffset = 0.5f
             private var smoothPageOffset = 0.5f
+            private var targetTiltX = 0.0f
+            private var targetTiltY = 0.0f
+            private var smoothTiltX = 0.0f
+            private var smoothTiltY = 0.0f
 
             // Ring buffer of 8 interactive Marangoni ripples: (px, py, birthSimTime, intensity)
             private val rippleData = FloatArray(MAX_RIPPLES * 4)
@@ -228,6 +299,7 @@ class NewtonBlackWallpaperService : WallpaperService() {
             private var locKeyLightColor = -1
             private var locRimLightColor = -1
             private var locThemeMode = -1
+            private var locGyroTilt = -1
             private var locRipples = -1
 
             fun setVisible(isVisible: Boolean) {
@@ -249,6 +321,13 @@ class NewtonBlackWallpaperService : WallpaperService() {
             fun setPageOffset(offset: Float) {
                 lock.withLock {
                     targetPageOffset = offset.coerceIn(0f, 1f)
+                }
+            }
+
+            fun setGyroTilt(tx: Float, ty: Float) {
+                lock.withLock {
+                    targetTiltX = tx.coerceIn(-1f, 1f)
+                    targetTiltY = ty.coerceIn(-1f, 1f)
                 }
             }
 
@@ -335,17 +414,24 @@ class NewtonBlackWallpaperService : WallpaperService() {
 
                     val speed = speedMultiplier
                     var pageOff = 0.5f
+                    var tiltX = 0.0f
+                    var tiltY = 0.0f
                     var timeNow = 0.0f
                     lock.withLock {
                         simTime += dtSec * speed
-                        if (simTime > 100000f) {
-                            // Safely wrap simulation time and clear stale ripples
+                        if (simTime > 3600f) {
+                            // Wrap simulation time well within fp16 mediump headroom & clear stale ripples
                             simTime = 0f
                             rippleData.fill(0f)
                         }
-                        smoothPageOffset += (targetPageOffset - smoothPageOffset) *
-                            (dtSec * 6.5f).coerceIn(0.05f, 1.0f)
+                        val pageAlpha = (dtSec * 6.5f).coerceIn(0.05f, 1.0f)
+                        smoothPageOffset += (targetPageOffset - smoothPageOffset) * pageAlpha
+                        val tiltAlpha = (dtSec * 7.5f).coerceIn(0.05f, 1.0f)
+                        smoothTiltX += (targetTiltX - smoothTiltX) * tiltAlpha
+                        smoothTiltY += (targetTiltY - smoothTiltY) * tiltAlpha
                         pageOff = smoothPageOffset
+                        tiltX = smoothTiltX
+                        tiltY = smoothTiltY
                         timeNow = simTime
                         System.arraycopy(rippleData, 0, rippleSnapshot, 0, rippleData.size)
                     }
@@ -354,7 +440,7 @@ class NewtonBlackWallpaperService : WallpaperService() {
                         GLES30.glViewport(0, 0, currentW, currentH)
                     }
 
-                    drawFrame(currentW, currentH, timeNow, pageOff, rippleSnapshot)
+                    drawFrame(currentW, currentH, timeNow, pageOff, tiltX, tiltY, rippleSnapshot)
 
                     if (!EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
                         val err = EGL14.eglGetError()
@@ -390,6 +476,8 @@ class NewtonBlackWallpaperService : WallpaperService() {
                 h: Int,
                 time: Float,
                 pageOffset: Float,
+                tiltX: Float,
+                tiltY: Float,
                 ripples: FloatArray
             ) {
                 val theme = activeTheme
@@ -423,6 +511,7 @@ class NewtonBlackWallpaperService : WallpaperService() {
                 GLES30.glUniform3f(locKeyLightColor, keyLight[0], keyLight[1], keyLight[2])
                 GLES30.glUniform3f(locRimLightColor, rimLight[0], rimLight[1], rimLight[2])
                 GLES30.glUniform1i(locThemeMode, themeMode)
+                GLES30.glUniform2f(locGyroTilt, tiltX, tiltY)
                 GLES30.glUniform4fv(locRipples, MAX_RIPPLES, ripples, 0)
 
                 GLES30.glBindVertexArray(vaoId)
@@ -532,6 +621,7 @@ class NewtonBlackWallpaperService : WallpaperService() {
                 locKeyLightColor = GLES30.glGetUniformLocation(programId, "uKeyLightColor")
                 locRimLightColor = GLES30.glGetUniformLocation(programId, "uRimLightColor")
                 locThemeMode = GLES30.glGetUniformLocation(programId, "uThemeMode")
+                locGyroTilt = GLES30.glGetUniformLocation(programId, "uGyroTilt")
                 locRipples = GLES30.glGetUniformLocation(programId, "uRipples")
 
                 val quadVertices = floatArrayOf(
@@ -655,6 +745,7 @@ class NewtonBlackWallpaperService : WallpaperService() {
             uniform vec3 uKeyLightColor;
             uniform vec3 uRimLightColor;
             uniform int uThemeMode; // 0=Venetian Solar, 1=Borealis Aurora, 2=Monsoon Lanterns, 3=Solar Eclipse
+            uniform vec2 uGyroTilt;
             uniform highp vec4 uRipples[8];
 
             float hash21(vec2 p) {
@@ -687,7 +778,7 @@ class NewtonBlackWallpaperService : WallpaperService() {
                 return v;
             }
 
-            vec2 curlShimmer(vec2 p, float t) {
+            vec2 curlShimmer(vec2 p, highp float t) {
                 float e = 0.05;
                 vec2 drift = vec2(t * 0.14, -t * 0.11);
                 float n1 = vnoise(p * 3.1 + drift);
@@ -703,8 +794,8 @@ class NewtonBlackWallpaperService : WallpaperService() {
             //   2: Indigo Monsoon Lantern Observatory
             //   3: Astral Solar Eclipse Singularity
             // =================================================================
-            vec3 sampleWorldAtmosphere(vec2 uvCoord, float t, int mode, float swipeBias) {
-                vec2 s = uvCoord + vec2(swipeBias * 0.08, 0.0);
+            vec3 sampleWorldAtmosphere(vec2 uvCoord, highp float t, int mode, float swipeBias) {
+                vec2 s = uvCoord + vec2(swipeBias * 0.08, 0.0) + uGyroTilt * vec2(0.14, 0.11);
                 float yGrad = clamp(s.y * 0.5 + 0.5, 0.0, 1.0);
 
                 if (mode == 1) {
@@ -777,7 +868,7 @@ class NewtonBlackWallpaperService : WallpaperService() {
             }
 
             // Soft Gaussian-feathered conservatory skylight reflection on the wet liquid dome
-            vec3 sampleLiquidSkylight(vec3 R, float t, int mode, float swipeBias) {
+            vec3 sampleLiquidSkylight(vec3 R, highp float t, int mode, float swipeBias) {
                 vec2 skyUv = R.xy / (max(0.18, R.z) + 0.32);
                 vec3 worldEnv = sampleWorldAtmosphere(skyUv * 0.85, t, mode, swipeBias);
 
@@ -877,9 +968,9 @@ class NewtonBlackWallpaperService : WallpaperService() {
                 float minDim = min(uResolution.x, uResolution.y);
                 vec2 pScreen = (gl_FragCoord.xy - 0.5 * uResolution) / (0.5 * minDim);
 
-                // Smooth home-screen page swipe 3D parallax shift
+                // Smooth home-screen page swipe + live gravity-sensor 3D parallax shift
                 float swipeBias = (uPageOffset - 0.5) * 2.0;
-                vec2 p = pScreen + vec2(swipeBias * 0.11, 0.0);
+                vec2 p = pScreen + vec2(swipeBias * 0.11, 0.0) + uGyroTilt * vec2(0.075, 0.060);
                 float r = length(p);
 
                 float ringInner = 0.80;
@@ -919,8 +1010,8 @@ class NewtonBlackWallpaperService : WallpaperService() {
                     rippleGrad += (delta / d) * (-((d - waveR) / (ringWidth * ringWidth)) * wave * 0.095);
                 }
 
-                // Serene domain-warped laminar soap-film flow
-                vec2 flowP = p * 1.05 + vec2(uTime * 0.065 + swipeBias * 0.28, -uTime * 0.048);
+                // Serene domain-warped laminar soap-film flow + gentle downhill gravity drainage
+                vec2 flowP = p * 1.05 + vec2(uTime * 0.065 + swipeBias * 0.28, -uTime * 0.048) + uGyroTilt * vec2(0.28, -0.22);
                 vec2 warp = vec2(
                     fbm(flowP + vec2(1.4, 2.1)),
                     fbm(flowP + vec2(-2.7, 0.9))
@@ -931,8 +1022,9 @@ class NewtonBlackWallpaperService : WallpaperService() {
                 float swirl = curl.x * 0.72 + curl.y * 0.68;
 
                 float radialMeniscus = smoothstep(0.18, 0.84, r) * 165.0;
+                float gravitySlopeNm = dot(p, uGyroTilt) * 46.0;
                 float thickNm = clamp(
-                    115.0 + baseField * 410.0 + radialMeniscus * 0.52 + swirl * 24.0 + rippleThinNm,
+                    115.0 + baseField * 410.0 + radialMeniscus * 0.52 + swirl * 24.0 + gravitySlopeNm + rippleThinNm,
                     6.0,
                     650.0
                 );
@@ -956,7 +1048,11 @@ class NewtonBlackWallpaperService : WallpaperService() {
                     domeTilt.y + curl.y * 0.08 + rippleGrad.y * 0.62 + warp.y * 0.12,
                     1.0
                 ));
-                vec3 V = normalize(vec3(-p.x * 0.24 - swipeBias * 0.16, -p.y * 0.24, 1.0));
+                vec3 V = normalize(vec3(
+                    -p.x * 0.24 - swipeBias * 0.16 - uGyroTilt.x * 0.34,
+                    -p.y * 0.24 - uGyroTilt.y * 0.28,
+                    1.0
+                ));
                 float NdotV = clamp(dot(N, V), 0.08, 1.0);
                 float fresnel = 0.055 + 0.945 * pow(max(0.0, 1.0 - NdotV), 2.9);
 

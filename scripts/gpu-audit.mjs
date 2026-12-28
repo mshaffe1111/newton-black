@@ -140,7 +140,7 @@ async function domAudit(page, label, opts = {}) {
   const realFps = opts.measureFps ? await measureRealFps(page, 650) : null;
 
   return page.evaluate(
-    ({ lbl, bannedCopy, checkTitleVerbs, checkDuplicateButtons, measuredFps }) => {
+    ({ lbl, bannedCopy, checkTitleVerbs, checkStartNav, checkDuplicateButtons, measuredFps }) => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const clipped = [];
@@ -153,6 +153,7 @@ async function domAudit(page, label, opts = {}) {
       const bannedCopyFound = [];
       const duplicateButtons = [];
       const hudCollisions = [];
+      let startNavAudit = null;
 
       const uiRoot = document.querySelector('#ui-layer');
       const visibleText = uiRoot ? (uiRoot.innerText || '') : '';
@@ -172,13 +173,36 @@ async function domAudit(page, label, opts = {}) {
         }
       }
 
-      // 3. Check Start Screen upfront 3-verb guide
+      // 3. Check Start Screen upfront 3-verb guide & 5-item nav row
       let titleVerbsPresent = null;
       if (checkTitleVerbs) {
         titleVerbsPresent = {
           drag: /\bDRAG\b/i.test(visibleText),
           slash: /\bSLASH\b/i.test(visibleText),
           tap: /\bTAP\b/i.test(visibleText),
+        };
+      }
+      if (checkStartNav) {
+        const expected = ['CHAMBERS', 'ENDLESS', 'DAILY', 'ZEN', 'ATELIER'];
+        const navBtns = Array.from(document.querySelectorAll('#ui-layer button')).filter((b) => {
+          const st = window.getComputedStyle(b);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return false;
+          const t = (b.textContent || '').replace(/\s+/g, ' ').trim().toUpperCase();
+          return expected.includes(t);
+        });
+        const foundLabels = navBtns.map((b) => (b.textContent || '').replace(/\s+/g, ' ').trim().toUpperCase());
+        const missing = expected.filter((e) => !foundLabels.includes(e));
+        const rowBuckets = [...new Set(navBtns.map((b) => Math.round(b.getBoundingClientRect().top / 8)))];
+        const minH = navBtns.length > 0 ? Math.min(...navBtns.map((b) => Math.round(b.getBoundingClientRect().height))) : 0;
+        const minW = navBtns.length > 0 ? Math.min(...navBtns.map((b) => Math.round(b.getBoundingClientRect().width))) : 0;
+        const maxRight = navBtns.length > 0 ? Math.max(...navBtns.map((b) => Math.round(b.getBoundingClientRect().right))) : 0;
+        startNavAudit = {
+          foundCount: navBtns.length,
+          missing,
+          rowCount: rowBuckets.length,
+          minHeight: minH,
+          minWidth: minW,
+          overflowRight: maxRight > vw + 2,
         };
       }
 
@@ -275,7 +299,7 @@ async function domAudit(page, label, opts = {}) {
         }
       }
 
-      // Check HUD element overlaps (specifically boss bar vs top HUD vs onboarding)
+      // Check HUD element overlaps (specifically boss bar vs top HUD vs onboarding vs entry-veil vs hero callout)
       const hudCheckSelectors = [
         '.hud-top-left',
         '.hud-top-right',
@@ -285,6 +309,8 @@ async function domAudit(page, label, opts = {}) {
         '.onboarding-header',
         '.onboarding-pill',
         '.hud-boss',
+        '.world-entry-veil',
+        '.world-callout-banner',
       ];
       const hudBoxes = [];
       for (const sel of hudCheckSelectors) {
@@ -353,6 +379,16 @@ async function domAudit(page, label, opts = {}) {
 
       const perf = window.__NEWTON_BLACK__ ? window.__NEWTON_BLACK__.getPerformance() : null;
       const hud = window.__NEWTON_BLACK__ ? window.__NEWTON_BLACK__.getHud() : null;
+      const audioBands = hud?.audioBands ?? null;
+      let audioBandsInvalid = false;
+      if (audioBands) {
+        for (const k of ['bass', 'mid', 'treble', 'energy', 'beatPulse']) {
+          const v = audioBands[k];
+          if (typeof v !== 'number' || !Number.isFinite(v) || v < -0.01 || v > 1.5) {
+            audioBandsInvalid = true;
+          }
+        }
+      }
 
       return {
         label: lbl,
@@ -360,11 +396,18 @@ async function domAudit(page, label, opts = {}) {
         phase: hud?.phase,
         score: hud?.score,
         pearls: hud?.pearls,
+        isZenMode: Boolean(hud?.isZenMode),
+        relicPreviewBoss: hud?.relicPreviewBoss ?? null,
+        gyroEnabled: hud?.gyroEnabled ?? null,
+        bubbleCount: Array.isArray(hud?.bubbles) ? hud.bubbles.length : null,
+        audioBands,
+        audioBandsInvalid,
         onboarding: hud?.onboarding ?? null,
         perf: perf ? { ...perf, measuredFps } : { measuredFps },
         bannedSparkles,
         bannedCopyFound,
         titleVerbsPresent,
+        startNavAudit,
         trapezoidButtons,
         clippedCount: clipped.length,
         clipped: clipped.slice(0, 8),
@@ -381,6 +424,7 @@ async function domAudit(page, label, opts = {}) {
       lbl: label,
       bannedCopy: BANNED_AI_COPY,
       checkTitleVerbs: Boolean(opts.checkTitleVerbs),
+      checkStartNav: Boolean(opts.checkStartNav),
       checkDuplicateButtons: Boolean(opts.checkDuplicateButtons),
       measuredFps: realFps,
     }
@@ -402,6 +446,21 @@ async function shortTapCanvas(page, x, y) {
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.waitForTimeout(55);
+  await page.mouse.up();
+}
+
+async function loopDragOnCanvas(page, cx, cy, rx, ry, steps = 28, stepMs = 14) {
+  const x0 = cx + rx;
+  const y0 = cy;
+  await page.mouse.move(x0, y0);
+  await page.mouse.down();
+  for (let i = 1; i <= steps; i++) {
+    const theta = (i / steps) * Math.PI * 2.18;
+    const x = cx + Math.cos(theta) * rx;
+    const y = cy + Math.sin(theta) * ry;
+    await page.mouse.move(x, y);
+    await page.waitForTimeout(stepMs);
+  }
   await page.mouse.up();
 }
 
@@ -498,15 +557,23 @@ async function run() {
     await dragOnCanvas(page, 130, 390, 260, 350, 10, 14);
     await page.waitForTimeout(250);
     await page.screenshot({ path: path.join(OUT_DIR, '01_title_mobile_portrait.png') });
-    audits.push(await domAudit(page, '01_title_mobile_portrait', { checkTitleVerbs: true, measureFps: true }));
+    audits.push(await domAudit(page, '01_title_mobile_portrait', { checkTitleVerbs: true, checkStartNav: true, measureFps: true }));
 
     // =========================================================================
-    // 02. Laptop Desktop (1280x800) — Cold-Player Start Screen
+    // 02. Laptop Desktop (1280x800) & 1080p Desktop (1920x1080) — Start Screen
     // =========================================================================
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.waitForTimeout(700);
     await page.screenshot({ path: path.join(OUT_DIR, '02_title_desktop_1280.png') });
-    audits.push(await domAudit(page, '02_title_desktop_1280', { checkTitleVerbs: true, measureFps: true }));
+    audits.push(await domAudit(page, '02_title_desktop_1280', { checkTitleVerbs: true, checkStartNav: true, measureFps: true }));
+
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.waitForTimeout(650);
+    // Regression check (#179 #1): clicking open sky (200, 200) must NEVER spawn floating ripples or shards!
+    await shortTapCanvas(page, 200, 200);
+    await page.waitForTimeout(120);
+    await page.screenshot({ path: path.join(OUT_DIR, '02b_title_desktop_1920x1080.png') });
+    audits.push(await domAudit(page, '02b_title_desktop_1920x1080', { checkTitleVerbs: true, checkStartNav: true, measureFps: true }));
 
     // =========================================================================
     // 03–09. Mobile Portrait (390x844) — Live Interactive Onboarding & Motion
@@ -660,7 +727,7 @@ async function run() {
     await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('title'));
     await page.waitForTimeout(700);
     await page.screenshot({ path: path.join(OUT_DIR, '11a_landscape_start_844x390.png') });
-    audits.push(await domAudit(page, '11a_landscape_start_844x390', { checkTitleVerbs: true }));
+    audits.push(await domAudit(page, '11a_landscape_start_844x390', { checkTitleVerbs: true, checkStartNav: true }));
 
     // Simulate progressed save (Chamber 25 "Absolute Zero" unlocked) to verify CONTINUE never clips in 844x390!
     await page.evaluate(() => {
@@ -712,10 +779,16 @@ async function run() {
     audits.push(await domAudit(page, '13_boss5_portrait', { measureFps: true }));
 
     // =========================================================================
-    // 14. Mobile Portrait (390x844) — Chamber Atlas
+    // 14. Mobile Portrait (390x844) — Chamber Atlas (+ ZEN Quick-Launch Check)
     // =========================================================================
     await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('atlas'));
     await page.waitForTimeout(550);
+    motionTelemetry.atlasZenPill = await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('#ui-layer button')).find((b) =>
+        (b.textContent || '').trim().toUpperCase().includes('ZEN')
+      );
+      return btn ? { present: true, height: Math.round(btn.getBoundingClientRect().height) } : { present: false, height: 0 };
+    });
     await page.screenshot({ path: path.join(OUT_DIR, '14_atlas_portrait.png') });
     audits.push(await domAudit(page, '14_atlas_portrait'));
 
@@ -766,11 +839,15 @@ async function run() {
 
     await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('codex'));
     await page.waitForTimeout(500);
+    motionTelemetry.codexLoopEntry = await page.evaluate(() => {
+      const txt = (document.querySelector('#ui-layer')?.innerText || '').toUpperCase();
+      return txt.includes('LOOP') && txt.includes('CAGE');
+    });
     await page.screenshot({ path: path.join(OUT_DIR, '17d_codex_portrait.png') });
     audits.push(await domAudit(page, '17d_codex_portrait'));
 
     // =========================================================================
-    // 18. Mobile Portrait (390x844) — Settings (LOW -> AUTO + single-row bar)
+    // 18. Mobile Portrait (390x844) — Settings (LOW -> AUTO + GYRO TILT)
     // =========================================================================
     await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('settings'));
     await page.waitForTimeout(450);
@@ -793,11 +870,320 @@ async function run() {
       );
       const tops = [...new Set(qBtns.map((b) => Math.round(b.getBoundingClientRect().top / 6)))];
       const headerText = (document.querySelector('#ui-layer')?.innerText || '').split('\n')[0] || '';
-      return { buttonCount: qBtns.length, rowCount: tops.length, headerText };
+      const gyroBtn = Array.from(document.querySelectorAll('#ui-layer button')).find((b) =>
+        (b.textContent || '').toUpperCase().includes('GYRO')
+      );
+      const gyroRect = gyroBtn ? gyroBtn.getBoundingClientRect() : null;
+      return {
+        buttonCount: qBtns.length,
+        rowCount: tops.length,
+        headerText,
+        gyroPresent: Boolean(gyroBtn),
+        gyroHeight: gyroRect ? Math.round(gyroRect.height) : 0,
+      };
     });
     motionTelemetry.settingsQualityCheck = settingsQualityCheck;
     await page.screenshot({ path: path.join(OUT_DIR, '18_settings_portrait.png') });
     audits.push(await domAudit(page, '18_settings_portrait'));
+
+    // =========================================================================
+    // 19. Mobile Portrait (390x844) — 3D Floating Soap Bubble Cage & Pop!
+    // =========================================================================
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c1_2'));
+    await page.waitForTimeout(1600);
+    // Draw a real circular Bubble-Lasso loop around the center of the liquid film
+    await loopDragOnCanvas(page, 195, 422, 82, 82, 28, 14);
+    await page.waitForTimeout(260);
+    const liveLassoBubbles = await page.evaluate(() => {
+      const hud = window.__NEWTON_BLACK__?.getHud?.();
+      const bands = window.__NEWTON_BLACK__?.getAudioBands?.() ?? hud?.audioBands ?? null;
+      return {
+        bubblesAfterLoop: Array.isArray(hud?.bubbles) ? hud.bubbles.length : null,
+        audioBands: bands,
+      };
+    });
+    motionTelemetry.liveLassoCheck = liveLassoBubbles;
+    // Also spawn a guaranteed caged demo bubble if none trapped an enemy on that exact random tick
+    if (!liveLassoBubbles.bubblesAfterLoop) {
+      await page.evaluate(() => window.__NEWTON_BLACK__?.spawnDemoBubble?.());
+      await page.waitForTimeout(280);
+    }
+    const bubbleActivePath = path.join(OUT_DIR, '19a_bubble_cage_active_portrait.png');
+    await page.screenshot({ path: bubbleActivePath });
+    const bubbleActiveAudit = await domAudit(page, '19a_bubble_cage_active_portrait', { measureFps: true });
+    audits.push(bubbleActiveAudit);
+
+    // Tap center to pop the hovering 3D Soap Bubble Cage & unleash rainbow crystal shards
+    await shortTapCanvas(page, 195, 422);
+    await page.waitForTimeout(160);
+    const bubblePopPath = path.join(OUT_DIR, '19b_bubble_cage_pop_portrait.png');
+    await page.screenshot({ path: bubblePopPath });
+    audits.push(await domAudit(page, '19b_bubble_cage_pop_portrait'));
+    motionTelemetry.bubbleActiveToPopDiff = fileDiffRatio(bubbleActivePath, bubblePopPath);
+
+    // =========================================================================
+    // 20. Mobile Portrait (390x844) — Zen Optical Sandbox (Worlds I, III, V)
+    // =========================================================================
+    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('title'));
+    await page.waitForTimeout(500);
+    const clickedZen = await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('#ui-layer button')).find(
+        (b) => (b.textContent || '').trim().toUpperCase() === 'ZEN'
+      );
+      if (btn instanceof HTMLElement) {
+        btn.click();
+        return true;
+      }
+      if (window.__NEWTON_BLACK__?.startZen) {
+        window.__NEWTON_BLACK__.startZen(1);
+        return true;
+      }
+      return false;
+    });
+    motionTelemetry.clickedZen = clickedZen;
+    await page.waitForTimeout(1100);
+    // Sculpt a floating 3D iridescent soap bubble in Act 1 Solar Conservatory
+    await loopDragOnCanvas(page, 195, 422, 76, 76, 26, 14);
+    await page.waitForTimeout(340);
+    motionTelemetry.zenUiCheck = await page.evaluate(() => {
+      const whisper = document.querySelector('#ui-layer .zen-whisper, #ui-layer .zen-hint');
+      const wRect = whisper ? whisper.getBoundingClientRect() : null;
+      const snapBtn = Array.from(document.querySelectorAll('#ui-layer button')).find((b) => {
+        const t = `${b.textContent || ''} ${b.getAttribute('aria-label') || ''}`.toUpperCase();
+        return t.includes('SNAP') || t.includes('POSTCARD') || t.includes('CAPTURE');
+      });
+      const sRect = snapBtn ? snapBtn.getBoundingClientRect() : null;
+      return {
+        whisperHeight: wRect ? Math.round(wRect.height) : 0,
+        snapPresent: Boolean(snapBtn),
+        snapW: sRect ? Math.round(sRect.width) : 0,
+        snapH: sRect ? Math.round(sRect.height) : 0,
+      };
+    });
+    await page.screenshot({ path: path.join(OUT_DIR, '20a_zen_act1_solar_bubble_portrait.png') });
+    audits.push(await domAudit(page, '20a_zen_act1_solar_bubble_portrait', { measureFps: true }));
+
+    // Switch Zen Sandbox to World III (Borealis) via real bottom bar button
+    await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('#ui-layer button')).find(
+        (b) => (b.textContent || '').trim().toUpperCase() === 'III'
+      );
+      if (btn instanceof HTMLElement) btn.click();
+      else if (window.__NEWTON_BLACK__?.setZenAct) window.__NEWTON_BLACK__.setZenAct(3);
+    });
+    await page.waitForTimeout(900);
+    await loopDragOnCanvas(page, 185, 415, 74, 74, 24, 14);
+    await page.waitForTimeout(320);
+    await page.screenshot({ path: path.join(OUT_DIR, '20b_zen_act3_borealis_portrait.png') });
+    audits.push(await domAudit(page, '20b_zen_act3_borealis_portrait'));
+
+    // Switch Zen Sandbox to World V (Solar Eclipse)
+    await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('#ui-layer button')).find(
+        (b) => (b.textContent || '').trim().toUpperCase() === 'V'
+      );
+      if (btn instanceof HTMLElement) btn.click();
+      else if (window.__NEWTON_BLACK__?.setZenAct) window.__NEWTON_BLACK__.setZenAct(5);
+    });
+    await page.waitForTimeout(900);
+    await loopDragOnCanvas(page, 200, 420, 74, 74, 24, 14);
+    await page.waitForTimeout(320);
+    await page.screenshot({ path: path.join(OUT_DIR, '20c_zen_act5_eclipse_portrait.png') });
+    audits.push(await domAudit(page, '20c_zen_act5_eclipse_portrait'));
+
+    // Verify CHIMES & CLEAR buttons work cleanly in Zen Sandbox
+    motionTelemetry.zenChimesCheck = await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('#ui-layer button')).find((b) =>
+        (b.textContent || '').toUpperCase().includes('CHIME')
+      );
+      if (btn instanceof HTMLElement) {
+        const h = Math.round(btn.getBoundingClientRect().height);
+        btn.click();
+        return { present: true, height: h };
+      }
+      return { present: false, height: 0 };
+    });
+    await page.waitForTimeout(250);
+    await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('#ui-layer button')).find(
+        (b) => (b.textContent || '').trim().toUpperCase() === 'CLEAR'
+      );
+      if (btn instanceof HTMLElement) btn.click();
+    });
+    await page.waitForTimeout(350);
+
+    // =========================================================================
+    // 21. Mobile Portrait (390x844) — Atelier 3D Boss Relic Gallery (360° Orbit)
+    // =========================================================================
+    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('atelier'));
+    await page.waitForTimeout(600);
+    const clickedRelics = await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('#ui-layer button')).find((b) =>
+        (b.textContent || '').trim().toUpperCase().includes('RELIC')
+      );
+      if (btn instanceof HTMLElement) {
+        btn.click();
+        return true;
+      }
+      if (window.__NEWTON_BLACK__?.openRelics) {
+        window.__NEWTON_BLACK__.openRelics(0);
+        return true;
+      }
+      return false;
+    });
+    motionTelemetry.clickedRelics = clickedRelics;
+    await page.waitForTimeout(750);
+    const relicBoss1Before = path.join(OUT_DIR, '21a_atelier_relic_boss1_portrait.png');
+    await page.screenshot({ path: relicBoss1Before });
+    audits.push(await domAudit(page, '21a_atelier_relic_boss1_portrait', { measureFps: true }));
+
+    // Drag horizontally across the 3D Relic canvas to test 360° finger-drag turntable orbit
+    await dragOnCanvas(page, 110, 390, 280, 370, 14, 16);
+    await page.waitForTimeout(250);
+    const relicBoss1After = path.join(OUT_DIR, '21b_atelier_relic_boss1_orbited_portrait.png');
+    await page.screenshot({ path: relicBoss1After });
+    motionTelemetry.relicOrbitDiff = fileDiffRatio(relicBoss1Before, relicBoss1After);
+
+    // Switch through Relics 2, 3, 4, and 5 to verify 5/5 center-of-mass museum framing!
+    for (const [idx, fname] of [
+      [1, '21d_atelier_relic_boss2_portrait.png'],
+      [2, '21e_atelier_relic_boss3_portrait.png'],
+      [3, '21f_atelier_relic_boss4_portrait.png'],
+      [4, '21c_atelier_relic_boss5_portrait.png'],
+    ]) {
+      await page.evaluate((bossIdx) => {
+        if (window.__NEWTON_BLACK__?.setRelicPreview) {
+          window.__NEWTON_BLACK__.setRelicPreview(bossIdx);
+        }
+      }, idx);
+      await page.waitForTimeout(550);
+      await page.screenshot({ path: path.join(OUT_DIR, fname) });
+      audits.push(await domAudit(page, fname.replace('.png', ''), { measureFps: idx === 4 }));
+    }
+
+    // =========================================================================
+    // 22. Milestone 2 — Living Creature Ecology & Showstopping Boss Set-Pieces
+    // =========================================================================
+    // 22a. Living Creature Ecology Showcase (Manta + Silk Weaver Filaments + Dew Mimic)
+    await page.evaluate(() => {
+      window.__NEWTON_BLACK__.startChamber('c2_1');
+    });
+    await page.waitForTimeout(900);
+    await page.evaluate(() => {
+      window.__NEWTON_BLACK__?.spawnEcologyShowcase?.();
+    });
+    await page.waitForTimeout(700);
+    await page.screenshot({ path: path.join(OUT_DIR, '22a_ecology_showcase_portrait.png') });
+    audits.push(await domAudit(page, '22a_ecology_showcase_portrait', { measureFps: true }));
+
+    // 22b. Boss 2 (Helios) Volumetric 3D Solar Beams
+    await page.evaluate(() => {
+      window.__NEWTON_BLACK__.startChamber('c2_5');
+    });
+    await page.waitForTimeout(900);
+    await page.evaluate(() => {
+      window.__NEWTON_BLACK__?.setBossPhase?.(1);
+    });
+    await page.waitForTimeout(900);
+    await page.screenshot({ path: path.join(OUT_DIR, '22b_boss2_helios_solar_beams_portrait.png') });
+    audits.push(await domAudit(page, '22b_boss2_helios_solar_beams_portrait', { measureFps: true }));
+
+    // 22c. Boss 5 Phase 3 Eclipse Fracture (Cathedral Spire-Pull + Vortex + Ring Fracture)
+    await page.evaluate(() => {
+      window.__NEWTON_BLACK__.startChamber('c5_5');
+    });
+    await page.waitForTimeout(900);
+    await page.evaluate(() => {
+      window.__NEWTON_BLACK__?.setBossPhase?.(2);
+    });
+    await page.waitForTimeout(1000);
+    await page.screenshot({ path: path.join(OUT_DIR, '22c_boss5_phase3_eclipse_fracture_portrait.png') });
+    audits.push(await domAudit(page, '22c_boss5_phase3_eclipse_fracture_portrait', { measureFps: true }));
+
+    // 22d. Boss 4 (Rival Sovereign) 3D Amethyst Calligraphy Nib & Counter-Trail at 1080p
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.evaluate(() => {
+      window.__NEWTON_BLACK__.startChamber('c4_5');
+    });
+    await page.waitForTimeout(950);
+    await page.evaluate(() => {
+      window.__NEWTON_BLACK__?.setBossPhase?.(1);
+    });
+    await page.waitForTimeout(950);
+    await page.screenshot({ path: path.join(OUT_DIR, '22d_boss4_rival_stylus_1920x1080.png') });
+    audits.push(await domAudit(page, '22d_boss4_rival_stylus_1920x1080', { measureFps: true }));
+
+    // =========================================================================
+    // 23. Milestone 3A — Twin-Vessel Split-Film Bridge & Bubble-Chain Cascade
+    // =========================================================================
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c2_3'));
+    await page.waitForTimeout(2400);
+    await page.screenshot({ path: path.join(OUT_DIR, '23a_split_film_twin_bridge_portrait.png') });
+    audits.push(await domAudit(page, '23a_split_film_twin_bridge_portrait', { measureFps: true }));
+
+    // Trigger Bubble-to-Bubble Domino Chain Cascade during opening 1.0s to PROVE .world-entry-veil immediately dismisses!
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c1_2'));
+    await page.waitForTimeout(1000);
+    await page.evaluate(() => {
+      window.__NEWTON_BLACK__?.triggerBubbleChainDemo?.();
+    });
+    await page.waitForTimeout(260);
+    motionTelemetry.liveStarPipsCheck = await page.evaluate(() => {
+      const pips = document.querySelectorAll('#ui-layer [class*="star-pip"], #ui-layer .hud-live-stars svg');
+      const hud = window.__NEWTON_BLACK__?.getHud?.();
+      return {
+        pipCount: pips.length,
+        liveStars: hud?.liveStars ?? null,
+        nextStarScore: hud?.nextStarScore ?? null,
+      };
+    });
+    await page.screenshot({ path: path.join(OUT_DIR, '23b_bubble_chain_cascade_portrait.png') });
+    audits.push(await domAudit(page, '23b_bubble_chain_cascade_portrait', { measureFps: true }));
+
+    // =========================================================================
+    // 24. Milestone 3B — Boss 1 Amber Eggs, Boss 3 Thermal Ring & Boss Victory Relic
+    // =========================================================================
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c1_5'));
+    await page.waitForTimeout(1100);
+    await page.evaluate(() => {
+      window.__NEWTON_BLACK__?.triggerBoss1Eggs?.();
+    });
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: path.join(OUT_DIR, '24a_boss1_amber_eggs_portrait.png') });
+    audits.push(await domAudit(page, '24a_boss1_amber_eggs_portrait', { measureFps: true }));
+
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c3_5'));
+    await page.waitForTimeout(1100);
+    await page.evaluate(() => {
+      window.__NEWTON_BLACK__?.triggerBoss3Thermal?.();
+    });
+    await page.waitForTimeout(550);
+    await page.screenshot({ path: path.join(OUT_DIR, '24b_boss3_thermal_ring_portrait.png') });
+    audits.push(await domAudit(page, '24b_boss3_thermal_ring_portrait', { measureFps: true }));
+
+    // Trigger Boss Victory Relic Unlocked Ceremony & verify INSPECT IN 3D button >=44px
+    await page.evaluate(() => {
+      if (window.__NEWTON_BLACK__?.setVictoryRelicBoss) {
+        window.__NEWTON_BLACK__.setVictoryRelicBoss(0);
+      } else {
+        window.__NEWTON_BLACK__?.openPhase?.('victory');
+      }
+    });
+    await page.waitForTimeout(500);
+    motionTelemetry.bossVictoryRelicCheck = await page.evaluate(() => {
+      const txt = (document.querySelector('#ui-layer')?.innerText || '').toUpperCase();
+      const inspectBtn = Array.from(document.querySelectorAll('#ui-layer button')).find((b) =>
+        (b.textContent || '').toUpperCase().includes('INSPECT')
+      );
+      return {
+        hasRelicBanner: txt.includes('RELIC'),
+        inspectPresent: Boolean(inspectBtn),
+        inspectHeight: inspectBtn ? Math.round(inspectBtn.getBoundingClientRect().height) : 0,
+      };
+    });
+    await page.screenshot({ path: path.join(OUT_DIR, '24c_boss_victory_relic_unlock_portrait.png') });
+    audits.push(await domAudit(page, '24c_boss_victory_relic_unlock_portrait', { checkDuplicateButtons: true }));
 
     // =========================================================================
     // COMPUTE RUTHLESS AUTO-FAIL SUMMARY
@@ -818,6 +1204,23 @@ async function run() {
           .filter(([, ok]) => !ok)
           .map(([k]) => k.toUpperCase());
         if (missing.length > 0) autoFails.push(`${a.label}:MISSING_TITLE_VERBS(${missing.join(',')})`);
+      }
+      if (a.startNavAudit) {
+        if (a.startNavAudit.missing.length > 0) {
+          autoFails.push(`${a.label}:MISSING_START_NAV(${a.startNavAudit.missing.join(',')})`);
+        }
+        if (a.startNavAudit.rowCount > 1) {
+          autoFails.push(`${a.label}:START_NAV_WRAPPED(${a.startNavAudit.rowCount}_ROWS)`);
+        }
+        if (a.startNavAudit.minWidth < 44) {
+          autoFails.push(`${a.label}:START_NAV_NARROW(${a.startNavAudit.minWidth}px<44px)`);
+        }
+        if (a.startNavAudit.overflowRight) {
+          autoFails.push(`${a.label}:START_NAV_OVERFLOW_RIGHT`);
+        }
+      }
+      if (a.audioBandsInvalid) {
+        autoFails.push(`${a.label}:INVALID_AUDIO_FFT_BANDS`);
       }
       if (a.clippedCount > 0) autoFails.push(`${a.label}:CLIPPED_TEXT(${a.clippedCount})`);
       if (a.smallFontCount > 0) autoFails.push(`${a.label}:SMALL_FONTS<12.5px(${a.smallFontCount})`);

@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import {
+  ATMOSPHERE_VEIL_FRAGMENT_SHADER,
+  ATMOSPHERE_VEIL_VERTEX_SHADER,
   AURORA_CURTAIN_FRAGMENT_SHADER,
   AURORA_CURTAIN_VERTEX_SHADER,
-  BOKEH_MOTE_FRAGMENT_SHADER,
-  BOKEH_MOTE_VERTEX_SHADER,
+  CRYSTAL_SPIRE_FRAGMENT_SHADER,
+  CRYSTAL_SPIRE_VERTEX_SHADER,
   ECLIPSE_CORONA_FRAGMENT_SHADER,
   ECLIPSE_CORONA_VERTEX_SHADER,
   LANTERN_HALO_FRAGMENT_SHADER,
@@ -12,8 +14,12 @@ import {
   RAIN_STREAK_VERTEX_SHADER,
   ROSE_MEDALLION_FRAGMENT_SHADER,
   ROSE_MEDALLION_VERTEX_SHADER,
+  SILK_BANNER_FRAGMENT_SHADER,
+  SILK_BANNER_VERTEX_SHADER,
   SUNBEAM_SHAFT_FRAGMENT_SHADER,
   SUNBEAM_SHAFT_VERTEX_SHADER,
+  SUN_MEDALLION_FRAGMENT_SHADER,
+  SUN_MEDALLION_VERTEX_SHADER,
   createWorldSkyMaterial,
 } from './shaders/worldAtmosphereShader';
 
@@ -24,6 +30,13 @@ export interface WorldIntensityState {
   parallaxX: number;
   parallaxY: number;
   isTitle: boolean;
+  bass?: number;
+  mid?: number;
+  treble?: number;
+  beatPulse?: number;
+  bossPhase?: number;  // 0 | 1 | 2
+  bossActive?: boolean;
+  vistaPulse?: number; // 0..1 during first 2.0s of a World entry
 }
 
 export interface ActSkyPalette {
@@ -94,6 +107,9 @@ interface FloatingItem {
   speed: number;
   phase: number;
   swayAmp?: number;
+  baseRotY?: number;
+  pyramid?: THREE.Object3D;
+  ring?: THREE.Object3D;
 }
 
 interface OrbitingSpire {
@@ -136,19 +152,34 @@ export class WorldEnvironmentSystem {
   private readonly sunbeamMeshes: { mesh: THREE.Mesh; baseRotZ: number; phase: number }[] = [];
   private readonly roseMats: THREE.ShaderMaterial[] = [];
   private readonly auroraMats: THREE.ShaderMaterial[] = [];
+  private readonly act2BannerMats: THREE.ShaderMaterial[] = [];
+  private readonly act2WetPoolMats: THREE.ShaderMaterial[] = [];
+  private readonly act3CrystalPulseMats: THREE.ShaderMaterial[] = [];
+  private readonly act3PrismBeamMats: THREE.ShaderMaterial[] = [];
+  private readonly act4BossBeamMats: THREE.ShaderMaterial[] = [];
+  private readonly act4SunMedallionMats: THREE.ShaderMaterial[] = [];
   private readonly eclipseNebulaMats: THREE.ShaderMaterial[] = [];
-  private readonly bokehMats: THREE.ShaderMaterial[] = [];
   private readonly lanternHaloMats: THREE.ShaderMaterial[] = [];
+  private readonly atmosphereVeilEntries: { mat: THREE.ShaderMaterial; actIdx: number }[] = [];
+  private readonly auroraBaseAmps: number[] = [];
   private rainMat: THREE.ShaderMaterial | null = null;
   private eclipseCoronaMat: THREE.ShaderMaterial | null = null;
   private eclipseCoronaMesh: THREE.Mesh | null = null;
   private act1LagoonPoolMat: THREE.MeshStandardMaterial | null = null;
+  private act2LanternGlassMat: THREE.MeshStandardMaterial | null = null;
+  private act3AquaCrystalMat: THREE.MeshStandardMaterial | null = null;
+  private act3MintCrystalMat: THREE.MeshStandardMaterial | null = null;
+  private act3FrostVeinMat: THREE.MeshStandardMaterial | null = null;
+  private act4GoldMat: THREE.MeshStandardMaterial | null = null;
+  private act5WhiteGoldMat: THREE.MeshStandardMaterial | null = null;
+  private act5AmethystMat: THREE.MeshStandardMaterial | null = null;
   private readonly act1LagoonBaseColor = new THREE.Color('#0e4c64');
   private readonly act1LagoonGoldTint = new THREE.Color('#2ca8a0');
 
   // Animated 3D architectural props
   private readonly act2Lanterns: FloatingItem[] = [];
   private readonly act3FloatingSpires: FloatingItem[] = [];
+  private readonly act3CrystalClusters: FloatingItem[] = [];
   private readonly act4Monoliths: FloatingItem[] = [];
   private readonly act5Spires: OrbitingSpire[] = [];
 
@@ -158,6 +189,14 @@ export class WorldEnvironmentSystem {
   private smoothDanger = 0;
   private smoothParallaxX = 0;
   private smoothParallaxY = 0;
+  private smoothBass = 0;
+  private smoothMid = 0;
+  private smoothTreble = 0;
+  private smoothBeat = 0;
+  private smoothBossIntensity = 0;
+  private smoothAct5Phase3 = 0;
+  private smoothVista = 0;
+  private internalVistaElapsed = 2.5;
   private lightningTimer = 2.2;
   private lightningValue = 0;
 
@@ -228,6 +267,9 @@ export class WorldEnvironmentSystem {
         this.actGroups[i].position.y = -0.9;
       }
     }
+    if (changed || !this.hasUpdatedOnce) {
+      this.internalVistaElapsed = 0;
+    }
     if (!this.hasUpdatedOnce) {
       this.syncSkyWeights();
     }
@@ -263,7 +305,38 @@ export class WorldEnvironmentSystem {
     this.smoothParallaxX += (targetPx - this.smoothParallaxX) * Math.min(1, safeDt * 5.0);
     this.smoothParallaxY += (targetPy - this.smoothParallaxY) * Math.min(1, safeDt * 5.0);
 
+    // Musical FFT envelope tracking: snappy attack on beat/bass, silky decay (0 GC!)
+    const tBass = Math.max(0, Math.min(1, intensity.bass ?? 0));
+    const tMid = Math.max(0, Math.min(1, intensity.mid ?? 0));
+    const tTreble = Math.max(0, Math.min(1, intensity.treble ?? 0));
+    const tBeat = Math.max(0, Math.min(1, intensity.beatPulse ?? 0));
+
+    const attackK = Math.min(1, safeDt * 20.0);
+    const decayK = Math.min(1, safeDt * 7.5);
+    this.smoothBass += (tBass - this.smoothBass) * (tBass > this.smoothBass ? attackK : decayK);
+    this.smoothMid += (tMid - this.smoothMid) * (tMid > this.smoothMid ? attackK : decayK);
+    this.smoothTreble += (tTreble - this.smoothTreble) * (tTreble > this.smoothTreble ? attackK : decayK);
+    this.smoothBeat += (tBeat - this.smoothBeat) * (tBeat > this.smoothBeat ? Math.min(1, safeDt * 26.0) : decayK);
+
     const energy = Math.min(1.5, this.smoothCombo * 0.55 + this.smoothOverdrive * 0.95);
+    const audioPulse = Math.min(1.2, this.smoothBass * 0.45 + this.smoothMid * 0.25 + this.smoothBeat * 0.65);
+
+    // Boss escalation & World Arrival Vista Bloom (auto 2.0s smooth bell curve + external vistaPulse)
+    const bossPhase = Math.max(0, Math.min(2, intensity.bossPhase ?? 0));
+    const bossActive = Boolean(intensity.bossActive);
+    const targetBossInt = bossActive ? 0.38 + bossPhase * 0.31 : 0;
+    const targetAct5P3 = this.targetAct === 5 && bossActive && bossPhase >= 2 ? 1.0 : 0.0;
+    this.smoothBossIntensity += (targetBossInt - this.smoothBossIntensity) * Math.min(1, safeDt * 3.8);
+    this.smoothAct5Phase3 += (targetAct5P3 - this.smoothAct5Phase3) * Math.min(1, safeDt * 2.6);
+
+    let autoVista = 0;
+    if (this.internalVistaElapsed < 2.0) {
+      this.internalVistaElapsed += safeDt;
+      const u = Math.min(1, this.internalVistaElapsed / 2.0);
+      autoVista = Math.sin(u * Math.PI);
+    }
+    const targetVista = Math.max(autoVista, Math.max(0, Math.min(1, intensity.vistaPulse ?? 0)));
+    this.smoothVista += (targetVista - this.smoothVista) * Math.min(1, safeDt * 8.0);
 
     // 2. Smooth 5-Act cross-fade (brisk ~0.55s ease so Atlas previews & Act swaps feel lush & instant)
     const fadeStep = Math.min(1, safeDt * 6.2);
@@ -312,119 +385,227 @@ export class WorldEnvironmentSystem {
       this.lightningValue = 0;
     }
 
-    // 5. Update Sky Dome uniforms
+    // 5. Update Sky Dome uniforms (including live WebAudio FFT synesthesia!)
     this.skyMat.uniforms.uTime.value = time;
     this.skyMat.uniforms.uCombo.value = this.smoothCombo;
     this.skyMat.uniforms.uOverdrive.value = this.smoothOverdrive;
     this.skyMat.uniforms.uDanger.value = this.smoothDanger;
     this.skyMat.uniforms.uParallax.value.set(this.smoothParallaxX, this.smoothParallaxY);
     this.skyMat.uniforms.uLightning.value = this.lightningValue;
+    this.skyMat.uniforms.uAudioBass.value = this.smoothBass;
+    this.skyMat.uniforms.uAudioMid.value = this.smoothMid;
+    this.skyMat.uniforms.uAudioTreble.value = this.smoothTreble;
+    this.skyMat.uniforms.uBeatPulse.value = this.smoothBeat;
+    this.skyMat.uniforms.uVistaPulse.value = this.smoothVista;
 
     // 6. Update Act-specific live animations (only active Acts!)
-    for (let i = 0; i < this.bokehMats.length; i++) {
-      if (this.actWeights[i] > 0.015) {
-        const m = this.bokehMats[i];
-        m.uniforms.uTime.value = time;
-        m.uniforms.uIntensity.value = energy;
+    for (let i = 0; i < this.atmosphereVeilEntries.length; i++) {
+      const entry = this.atmosphereVeilEntries[i];
+      if (this.actWeights[entry.actIdx] > 0.015) {
+        entry.mat.uniforms.uTime.value = time;
+        entry.mat.uniforms.uAudioPulse.value = audioPulse + this.smoothTreble * 0.25 + energy * 0.35;
       }
     }
 
-    // Act 1: Stained-glass rose mosaic windows + sunlit Venetian turquoise reflecting pool shimmer
+    // Act 1: Stained-glass rose mosaic windows + sunlit Venetian turquoise reflecting pool FFT & Vista shimmer
     if (this.actWeights[0] > 0.015) {
       for (let i = 0; i < this.roseMats.length; i++) {
         this.roseMats[i].uniforms.uTime.value = time;
-        this.roseMats[i].uniforms.uIntensity.value = energy;
+        this.roseMats[i].uniforms.uIntensity.value = energy + this.smoothBass * 0.32 + this.smoothBeat * 0.42 + this.smoothVista * 0.52;
       }
       if (this.act1LagoonPoolMat) {
         const wave = 0.5 + 0.5 * Math.sin(time * 1.35) * Math.cos(time * 0.62);
-        this.act1LagoonPoolMat.emissive.copy(this.act1LagoonBaseColor).lerp(this.act1LagoonGoldTint, wave * 0.42 + energy * 0.25);
-        this.act1LagoonPoolMat.emissiveIntensity = 0.48 + wave * 0.24 + energy * 0.36;
+        this.act1LagoonPoolMat.emissive.copy(this.act1LagoonBaseColor).lerp(
+          this.act1LagoonGoldTint,
+          Math.min(1, wave * 0.42 + energy * 0.25 + this.smoothBeat * 0.35 + this.smoothVista * 0.30)
+        );
+        this.act1LagoonPoolMat.emissiveIntensity =
+          0.48 + wave * 0.24 + energy * 0.36 + this.smoothBass * 0.24 + this.smoothBeat * 0.32 + this.smoothVista * 0.34;
       }
     }
 
-    // Sunbeams (Act 1 & Act 4)
+    // Sunbeams (Act 1 & Act 4 — pulse & gently sweep on musical bass/beat + Vista arrival!)
     if (this.actWeights[0] > 0.015 || this.actWeights[3] > 0.015) {
+      const beamEnergy = energy + this.smoothBass * 0.35 + this.smoothBeat * 0.45 + this.smoothVista * 0.65;
       for (let i = 0; i < this.sunbeamMats.length; i++) {
         this.sunbeamMats[i].uniforms.uTime.value = time;
-        this.sunbeamMats[i].uniforms.uIntensity.value = energy;
+        this.sunbeamMats[i].uniforms.uIntensity.value = beamEnergy;
       }
       for (let i = 0; i < this.sunbeamMeshes.length; i++) {
         const sb = this.sunbeamMeshes[i];
-        sb.mesh.rotation.z = sb.baseRotZ + Math.sin(time * 0.35 + sb.phase) * (0.045 + energy * 0.045);
+        sb.mesh.rotation.z = sb.baseRotZ + Math.sin(time * 0.35 + sb.phase) * (0.045 + beamEnergy * 0.045);
       }
     }
 
-    // Act 2: Monsoon floating vermilion-amber lanterns & 3D silver rain
+    // Act 2: Monsoon floating vermilion-amber lanterns (breathing on bass/beat + Vista arrival!) & 3D silver rain
     if (this.actWeights[1] > 0.015) {
       if (this.rainMat) {
         this.rainMat.uniforms.uTime.value = time;
-        this.rainMat.uniforms.uIntensity.value = energy;
-        this.rainMat.uniforms.uLightning.value = this.lightningValue;
+        this.rainMat.uniforms.uIntensity.value = energy + this.smoothTreble * 0.45 + this.smoothBossIntensity * 0.35;
+        this.rainMat.uniforms.uLightning.value = this.lightningValue + this.smoothTreble * 0.28;
+      }
+      if (this.act2LanternGlassMat) {
+        this.act2LanternGlassMat.emissiveIntensity =
+          2.65 + energy * 0.85 + this.smoothBass * 0.75 + this.smoothBeat * 1.1 + this.smoothVista * 1.15;
       }
       for (let i = 0; i < this.act2Lanterns.length; i++) {
         const l = this.act2Lanterns[i];
         const t = time * l.speed + l.phase;
-        l.obj.position.y = l.baseY + Math.sin(t) * l.amp + energy * 0.42;
+        l.obj.position.y = l.baseY + Math.sin(t) * l.amp + energy * 0.42 + this.smoothBeat * 0.20 + this.smoothVista * 0.32;
         l.obj.position.x = l.baseX + Math.cos(t * 0.7) * (l.swayAmp ?? 0.14);
         l.obj.rotation.z = Math.sin(t * 0.85) * 0.06;
       }
       for (let i = 0; i < this.lanternHaloMats.length; i++) {
-        this.lanternHaloMats[i].uniforms.uIntensity.value = energy + Math.sin(time * 2.4 + i) * 0.08;
+        this.lanternHaloMats[i].uniforms.uIntensity.value =
+          energy + this.smoothBass * 0.42 + this.smoothBeat * 0.58 + this.smoothVista * 0.65 + Math.sin(time * 2.4 + i) * 0.08;
+      }
+      // Subtle shimmering warm amber lantern reflection pools on rain-slicked observatory terraces
+      for (let i = 0; i < this.act2WetPoolMats.length; i++) {
+        const shimmer = 0.16 * Math.sin(time * 3.1 + i * 1.45) * Math.cos(time * 1.7 - i * 0.8);
+        this.act2WetPoolMats[i].uniforms.uIntensity.value =
+          Math.max(0, energy * 0.55 + this.smoothBass * 0.38 + this.smoothBeat * 0.52 + shimmer);
+      }
+      // Swaying crimson-gold silk temple banners hanging beneath the outer copper pagoda eaves
+      const bannerWind = 0.45 + energy * 0.55 + this.smoothBeat * 0.55 + this.smoothBossIntensity * 0.40;
+      for (let i = 0; i < this.act2BannerMats.length; i++) {
+        const bm = this.act2BannerMats[i];
+        bm.uniforms.uTime.value = time;
+        bm.uniforms.uWind.value = bannerWind;
+        bm.uniforms.uIntensity.value = energy * 0.55 + this.smoothBeat * 0.42 + this.smoothVista * 0.35;
       }
     }
 
-    // Act 3: Borealis undulating Aurora ribbons with live emerald-violet shimmer & gentle crystal spire float
+    // Act 3: Borealis undulating Aurora ribbons, counter-rotating crystal clusters & refracted prism shafts!
     if (this.actWeights[2] > 0.015) {
+      const auroraEnergy = energy + this.smoothMid * 0.48 + this.smoothBeat * 0.55 + this.smoothVista * 0.72 + this.smoothBossIntensity * 0.42;
       for (let i = 0; i < this.auroraMats.length; i++) {
         const m = this.auroraMats[i];
         m.uniforms.uTime.value = time;
         const ribbonBreath = 0.12 * Math.sin(time * (0.95 + i * 0.22) + i * 1.4);
-        m.uniforms.uIntensity.value = Math.max(0, energy + ribbonBreath);
+        m.uniforms.uIntensity.value = Math.max(0, auroraEnergy + ribbonBreath);
+        const baseAmp = this.auroraBaseAmps[i] ?? 0.68;
+        m.uniforms.uWaveAmp.value = baseAmp * (1.0 + this.smoothBass * 0.36 + this.smoothBeat * 0.34 + this.smoothVista * 0.28);
+      }
+      if (this.act3AquaCrystalMat) {
+        this.act3AquaCrystalMat.emissiveIntensity =
+          0.62 + this.smoothMid * 0.45 + this.smoothBeat * 0.50 + energy * 0.35 + this.smoothBossIntensity * 0.48;
+      }
+      if (this.act3MintCrystalMat) {
+        this.act3MintCrystalMat.emissiveIntensity =
+          0.58 + this.smoothTreble * 0.48 + this.smoothBeat * 0.45 + energy * 0.35 + this.smoothBossIntensity * 0.45;
+      }
+      if (this.act3FrostVeinMat) {
+        this.act3FrostVeinMat.emissiveIntensity =
+          0.95 + this.smoothMid * 0.65 + this.smoothBeat * 0.72 + energy * 0.55 + this.smoothBossIntensity * 0.65;
+      }
+      // Traveling cyan-silver iridescent specular pulse climbing up all 12 faceted crystal cathedral spires!
+      for (let i = 0; i < this.act3CrystalPulseMats.length; i++) {
+        const cm = this.act3CrystalPulseMats[i];
+        cm.uniforms.uTime.value = time;
+        cm.uniforms.uBeatPulse.value = this.smoothBeat;
+        cm.uniforms.uIntensity.value = energy * 0.65 + this.smoothMid * 0.45 + this.smoothBossIntensity * 0.55 + this.smoothVista * 0.45;
+      }
+      // Gently counter-rotate & breathe all 12 crystal spire clusters
+      for (let i = 0; i < this.act3CrystalClusters.length; i++) {
+        const c = this.act3CrystalClusters[i];
+        const dir = i % 2 === 0 ? 1 : -1;
+        c.obj.rotation.y = (c.baseRotY ?? 0) + Math.sin(time * c.speed + c.phase) * (0.14 + this.smoothBossIntensity * 0.12) * dir;
       }
       for (let i = 0; i < this.act3FloatingSpires.length; i++) {
         const item = this.act3FloatingSpires[i];
-        item.obj.position.y = item.baseY + Math.sin(time * item.speed + item.phase) * item.amp + energy * 0.30;
+        item.obj.position.y =
+          item.baseY + Math.sin(time * item.speed + item.phase) * item.amp + energy * 0.30 + this.smoothBass * 0.22 + this.smoothBossIntensity * 0.26;
+      }
+      // Shimmering cyan-mint refracted prism shafts between adjacent outer crystal tips during combo/Boss/Vista!
+      const prismOp = Math.min(0.42, 0.06 + energy * 0.16 + this.smoothBossIntensity * 0.22 + this.smoothVista * 0.14 + this.smoothBeat * 0.10);
+      for (let i = 0; i < this.act3PrismBeamMats.length; i++) {
+        const bm = this.act3PrismBeamMats[i];
+        bm.uniforms.uTime.value = time;
+        bm.uniforms.uOpacity.value = prismOp;
+        bm.uniforms.uIntensity.value = energy + this.smoothBossIntensity * 0.65 + this.smoothBeat * 0.45;
       }
     }
 
-    // Act 4: Vermilion Mirage levitating Monument Valley monoliths
+    // Act 4: Vermilion Mirage — counter-orbiting golden pyramids inside golden rings + Boss sunset shimmer beams!
     if (this.actWeights[3] > 0.015) {
+      if (this.act4GoldMat) {
+        this.act4GoldMat.emissiveIntensity =
+          0.42 + this.smoothBeat * 0.55 + this.smoothMid * 0.28 + energy * 0.35 + this.smoothBossIntensity * 0.55 + this.smoothVista * 0.45;
+      }
+      const orbitBoost = 1.0 + this.smoothBossIntensity * 1.15 + energy * 0.55;
       for (let i = 0; i < this.act4Monoliths.length; i++) {
         const m = this.act4Monoliths[i];
-        m.obj.position.y = m.baseY + Math.sin(time * m.speed + m.phase) * m.amp + energy * 0.48;
+        const beatLift = (this.smoothBass * 0.22 + this.smoothBeat * 0.34) * (i % 2 === 0 ? 1.0 : 0.72);
+        m.obj.position.y = m.baseY + Math.sin(time * m.speed + m.phase) * m.amp + energy * 0.48 + beatLift + this.smoothVista * 0.28;
+        const dir = i % 2 === 0 ? 1 : -1;
+        if (m.pyramid) {
+          m.pyramid.rotation.y = Math.PI * 0.25 + time * 0.65 * orbitBoost * dir + m.phase;
+          m.pyramid.position.y = 1.34 + Math.sin(time * 1.6 + m.phase) * (0.08 + this.smoothBossIntensity * 0.08);
+        }
+        if (m.ring) {
+          m.ring.rotation.z = -time * 0.55 * orbitBoost * dir;
+          m.ring.rotation.x = Math.PI * 0.5 + Math.sin(time * 0.9 + m.phase) * (0.24 + this.smoothBossIntensity * 0.20);
+        }
+      }
+      const bossBeamOp = Math.min(0.28, 0.05 + this.smoothBossIntensity * 0.14 + this.smoothVista * 0.12 + energy * 0.08);
+      for (let i = 0; i < this.act4BossBeamMats.length; i++) {
+        const bm = this.act4BossBeamMats[i];
+        bm.uniforms.uTime.value = time;
+        bm.uniforms.uOpacity.value = bossBeamOp;
+        bm.uniforms.uIntensity.value = energy + this.smoothBossIntensity * 0.75 + this.smoothBeat * 0.45;
+      }
+      const sunMedInt = energy * 0.65 + this.smoothBeat * 0.55 + this.smoothBossIntensity * 0.60 + this.smoothVista * 0.55;
+      for (let i = 0; i < this.act4SunMedallionMats.length; i++) {
+        this.act4SunMedallionMats[i].uniforms.uTime.value = time;
+        this.act4SunMedallionMats[i].uniforms.uIntensity.value = sunMedInt;
       }
     }
 
-    // Act 5: Solar Eclipse Corona flare + zero-gravity orbiting fractured obsidian spires
-    // Spires smoothly dip downward when crossing the north eclipse corridor so ZERO spire obscures the moon disk!
+    // Act 5: Solar Eclipse Corona cosmic heartbeat + Boss Phase 3 Obsidian Cathedral Spire-Pull!
     if (this.actWeights[4] > 0.015) {
+      const p3 = this.smoothAct5Phase3;
       if (this.eclipseCoronaMat && this.eclipseCoronaMesh) {
         this.eclipseCoronaMat.uniforms.uTime.value = time;
-        this.eclipseCoronaMat.uniforms.uIntensity.value = energy;
-        const coronaScale = 1.0 + energy * 0.12 + Math.sin(time * 1.4) * 0.018;
+        this.eclipseCoronaMat.uniforms.uIntensity.value =
+          energy + this.smoothBass * 0.48 + this.smoothBeat * 0.75 + this.smoothVista * 0.85 + p3 * 0.95;
+        this.eclipseCoronaMat.uniforms.uPhase3.value = p3;
+        const coronaScale =
+          1.0 + energy * 0.12 + this.smoothBass * 0.055 + this.smoothBeat * 0.085 + this.smoothVista * 0.08 + p3 * 0.15 + Math.sin(time * 1.4) * 0.018;
         this.eclipseCoronaMesh.scale.setScalar(coronaScale);
+      }
+      if (this.act5WhiteGoldMat) {
+        this.act5WhiteGoldMat.emissiveIntensity = 0.95 + this.smoothBeat * 0.85 + energy * 0.45 + p3 * 1.65 + this.smoothVista * 0.65;
+      }
+      if (this.act5AmethystMat) {
+        this.act5AmethystMat.emissiveIntensity = 1.15 + this.smoothTreble * 0.75 + this.smoothMid * 0.45 + energy * 0.45 + p3 * 1.15;
       }
       for (let i = 0; i < this.eclipseNebulaMats.length; i++) {
         this.eclipseNebulaMats[i].uniforms.uTime.value = time;
-        this.eclipseNebulaMats[i].uniforms.uIntensity.value = energy;
+        this.eclipseNebulaMats[i].uniforms.uIntensity.value =
+          energy + this.smoothMid * 0.45 + this.smoothBeat * 0.55 + this.smoothVista * 0.65 + p3 * 0.80;
       }
       for (let i = 0; i < this.act5Spires.length; i++) {
         const sp = this.act5Spires[i];
-        const ang = sp.angle + time * sp.orbitSpeed * (1 + energy * 0.45);
-        const rad = sp.radius + energy * 0.24;
+        // Accelerate spiral orbit & tighten radius cleanly during Boss 5 Phase 3 (always strictly outside vessel rim!)
+        const spinMul = 1.0 + energy * 0.45 + this.smoothBass * 0.18 + p3 * 1.45;
+        const ang = sp.angle + time * sp.orbitSpeed * spinMul;
+        const tightenedRad = Math.max(4.45, sp.radius * (1.0 - p3 * 0.14));
+        const rad = tightenedRad + energy * 0.24 + this.smoothBeat * 0.18;
         const sx = Math.cos(ang) * rad;
         const sz = Math.sin(ang) * rad - 0.45;
         // Clear corridor in front of upper Eclipse Moon disk (sx near 0, sz < -3.0)
         const northOverlap = Math.max(0, -Math.sin(ang)) * Math.exp(-(sx * sx) * 0.22);
-        const dipY = -northOverlap * 3.6;
+        const dipY = -northOverlap * 3.8;
 
         sp.obj.position.set(
           sx,
-          sp.baseY + dipY + Math.sin(time * 0.75 + sp.bobPhase) * 0.30 + energy * 0.24,
+          sp.baseY + dipY + Math.sin(time * 0.75 + sp.bobPhase) * 0.30 + energy * 0.24 + this.smoothBass * 0.16 + p3 * 0.45,
           sz
         );
+        // Aim spire cleanly & tilt ~32 deg (-0.56 rad toward local -Z) INWARD toward the central gravitational singularity in Phase 3!
         sp.obj.rotation.y = -ang + Math.PI * 0.5;
-        sp.obj.rotation.x = sp.tiltX + Math.sin(time * 0.5 + sp.bobPhase) * 0.06;
+        const inwardPitch = -p3 * 0.56;
+        sp.obj.rotation.x = sp.tiltX + inwardPitch + Math.sin(time * 0.5 + sp.bobPhase) * 0.06;
         sp.obj.rotation.z = sp.tiltZ + Math.cos(time * 0.45 + sp.bobPhase) * 0.06;
       }
     }
@@ -575,80 +756,45 @@ export class WorldEnvironmentSystem {
     return this.trackGeom(geom);
   }
 
-  private createBokehMoteSystem(
-    count: number,
-    seed: number,
+  private addAtmosphereVeil(
+    parent: THREE.Group,
+    mode: number,
+    radius: number,
+    arcAngle: number,
+    height: number,
+    y: number,
+    zOff: number,
     colorA: string,
     colorB: string,
     opacity: number,
-    sizeMul: number,
-    minR = 3.7,
-    maxR = 9.4,
-    excludeNorthEclipse = false
-  ): { points: THREE.Points; mat: THREE.ShaderMaterial } {
-    const rand = mulberry32(seed);
-    const positions = new Float32Array(count * 3);
-    const scales = new Float32Array(count);
-    const phases = new Float32Array(count);
-    const drifts = new Float32Array(count * 3);
-
-    for (let i = 0; i < count; i++) {
-      let x = 0;
-      let z = 0;
-      for (let attempt = 0; attempt < 12; attempt++) {
-        const ang = rand() * Math.PI * 2;
-        const r = minR + rand() * (maxR - minR);
-        x = Math.cos(ang) * r;
-        z = Math.sin(ang) * r - 1.0;
-        // For Act 5 Solar Eclipse, keep the ENTIRE north eclipse camera ray cone 100% clear of motes (even across drift & vertical buoyancy!)
-        if (!excludeNorthEclipse || Math.abs(x) >= 4.6 || z >= 1.8) {
-          break;
-        }
-      }
-      if (excludeNorthEclipse && Math.abs(x) < 4.6 && z < 1.8) {
-        x = (x >= 0 ? 1 : -1) * (4.8 + rand() * 3.2);
-      }
-      positions[i * 3] = x;
-      positions[i * 3 + 1] = -5.2 + rand() * 5.2;
-      positions[i * 3 + 2] = z;
-
-      scales[i] = 0.55 + rand() * 1.1;
-      phases[i] = rand() * Math.PI * 2;
-      drifts[i * 3] = 0.25 + rand() * 0.55;
-      drifts[i * 3 + 1] = 0.35 + rand() * 0.85;
-      drifts[i * 3 + 2] = 0.25 + rand() * 0.55;
-    }
-
-    const geom = this.trackGeom(new THREE.BufferGeometry());
-    geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geom.setAttribute('aScale', new THREE.BufferAttribute(scales, 1));
-    geom.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
-    geom.setAttribute('aDrift', new THREE.BufferAttribute(drifts, 3));
-
+    rotY = 0
+  ): void {
+    const geom = this.createCurvedRibbonGeometry(radius, arcAngle, height, 32);
     const mat = this.trackMat(
       new THREE.ShaderMaterial({
-        vertexShader: BOKEH_MOTE_VERTEX_SHADER,
-        fragmentShader: BOKEH_MOTE_FRAGMENT_SHADER,
+        vertexShader: ATMOSPHERE_VEIL_VERTEX_SHADER,
+        fragmentShader: ATMOSPHERE_VEIL_FRAGMENT_SHADER,
         transparent: true,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
         fog: false,
         uniforms: {
           uTime: { value: 0 },
-          uIntensity: { value: 0 },
-          uSizeMul: { value: sizeMul },
+          uMode: { value: mode },
+          uOpacity: { value: opacity },
+          uAudioPulse: { value: 0 },
           uColorA: { value: new THREE.Color(colorA) },
           uColorB: { value: new THREE.Color(colorB) },
-          uOpacity: { value: opacity },
         },
       })
     );
-
-    const points = new THREE.Points(geom, mat);
-    points.frustumCulled = false;
-    points.renderOrder = 2;
-    this.bokehMats.push(mat);
-    return { points, mat };
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.position.set(0, y, zOff);
+    mesh.rotation.y = rotY;
+    mesh.renderOrder = -15;
+    parent.add(mesh);
+    this.atmosphereVeilEntries.push({ mat, actIdx: Math.max(0, Math.min(4, Math.round(mode))) });
   }
 
   private addSunbeamShaft(
@@ -739,7 +885,10 @@ export class WorldEnvironmentSystem {
     const mainArchGeom = this.createArchGeometry(2.75, 3.8, 1.82, 2.75, 0.56, true);
     const corniceGeom = this.createBeveledBlockGeometry(2.96, 0.14, 0.72, 0.02);
     const colGeom = this.trackGeom(new THREE.CylinderGeometry(0.16, 0.21, 5.4, 12));
-    const capGeom = this.trackGeom(new THREE.CylinderGeometry(0.28, 0.18, 0.28, 12));
+    const capGeom = this.trackGeom(new THREE.CylinderGeometry(0.29, 0.17, 0.24, 12));
+    const capNeckGeom = this.trackGeom(new THREE.TorusGeometry(0.19, 0.036, 8, 16));
+    capNeckGeom.rotateX(Math.PI * 0.5);
+    const capAbacusGeom = this.createBeveledBlockGeometry(0.56, 0.11, 0.56, 0.02);
     const finialGeom = this.trackGeom(new THREE.OctahedronGeometry(0.24, 0));
     const roseWindowGeom = this.trackGeom(new THREE.PlaneGeometry(1.72, 1.72));
     const roseFrameGeom = this.trackGeom(new THREE.TorusGeometry(0.82, 0.048, 10, 36));
@@ -794,9 +943,16 @@ export class WorldEnvironmentSystem {
         const col = new THREE.Mesh(colGeom, travertineMat);
         col.position.set(sx, -2.9, 0);
         bay.add(col);
+        // Sculpted 3-piece Venetian fluted column capital (necking ring + fluted bell + gilded abacus)
+        const neck = new THREE.Mesh(capNeckGeom, brassMat);
+        neck.position.set(sx, -0.26, 0);
+        bay.add(neck);
         const cap = new THREE.Mesh(capGeom, brassMat);
-        cap.position.set(sx, -0.1, 0);
+        cap.position.set(sx, -0.11, 0);
         bay.add(cap);
+        const abacus = new THREE.Mesh(capAbacusGeom, travertineMat);
+        abacus.position.set(sx, 0.06, 0);
+        bay.add(abacus);
       }
 
       if (i % 2 === 1) {
@@ -815,6 +971,10 @@ export class WorldEnvironmentSystem {
     const lowerTerraceGeom = this.createCurvedBalconyArc(4.25, 5.25, 0.42, lowerArcSpan);
     const lowerWaterGeom = this.createCurvedBalconyArc(4.42, 5.08, 0.12, lowerArcSpan * 0.94);
     const brassTrimArcGeom = this.createCurvedBalconyArc(4.21, 4.33, 0.12, lowerArcSpan);
+    const poolMosaicRingGeom = this.trackGeom(new THREE.TorusGeometry(0.26, 0.024, 8, 24));
+    poolMosaicRingGeom.rotateX(Math.PI * 0.5);
+    const poolMosaicCoreGeom = this.trackGeom(new THREE.TorusGeometry(0.11, 0.018, 6, 16));
+    poolMosaicCoreGeom.rotateX(Math.PI * 0.5);
 
     for (const side of [-1, 1]) {
       const wing = new THREE.Group();
@@ -829,6 +989,18 @@ export class WorldEnvironmentSystem {
       const rail = new THREE.Mesh(brassTrimArcGeom, brassMat);
       rail.position.y = 0.23;
       wing.add(rail);
+      // Subtle golden Venetian mosaic floor rings inlaid inside the turquoise reflecting pool
+      for (const mAng of [-0.14, 0.14]) {
+        const mR = 4.75;
+        const mx = Math.sin(mAng) * mR;
+        const mz = -Math.cos(mAng) * mR;
+        const mOuter = new THREE.Mesh(poolMosaicRingGeom, brassMat);
+        mOuter.position.set(mx, 0.245, mz);
+        wing.add(mOuter);
+        const mInner = new THREE.Mesh(poolMosaicCoreGeom, brassMat);
+        mInner.position.set(mx, 0.248, mz);
+        wing.add(mInner);
+      }
       group.add(wing);
 
       // Flanking widescreen sunlit Venetian stone piers
@@ -846,9 +1018,8 @@ export class WorldEnvironmentSystem {
     this.addSunbeamShaft(group, [3.9, -0.6, -4.8], [0.18, -0.15, -0.42], 0.75, 2.30, 12.5, '#ffd474', 0.09, 1.7);
     this.addSunbeamShaft(group, [-5.0, -1.6, 2.2], [-0.14, 0.18, -0.40], 0.72, 2.10, 11.5, '#ffda86', 0.08, 4.4);
 
-    // 4. Drifting Sunlit Golden Pollen / Crystal Bokeh Motes
-    const motes = this.createBokehMoteSystem(76, 101, '#ffd978', '#fff3c4', 0.58, 1.05);
-    group.add(motes.points);
+    // 4. High Mediterranean Gilded Cirrus Cloud Wisps (zero floating bokeh/snow dots!)
+    this.addAtmosphereVeil(group, 0, 10.6, Math.PI * 1.08, 4.2, -2.5, -1.6, '#fff0c8', '#8adcf2', 0.24);
 
     return group;
   }
@@ -896,6 +1067,7 @@ export class WorldEnvironmentSystem {
         emissiveIntensity: 2.65,
       })
     );
+    this.act2LanternGlassMat = lanternGlassMat;
 
     // 1. Stepped Rain-Slicked Verdigris-Copper & Slate Observatory Balconies (hollow outer arcs!)
     const tierSpecs = [
@@ -922,6 +1094,7 @@ export class WorldEnvironmentSystem {
     const eaveUpperGeom = this.createBeveledBlockGeometry(2.05, 0.20, 0.82, 0.025);
     const eaveRidgeGeom = this.createBeveledBlockGeometry(2.25, 0.09, 0.16, 0.015);
     const eavePostGeom = this.trackGeom(new THREE.CylinderGeometry(0.14, 0.18, 3.2, 8));
+    const bannerGeom = this.trackGeom(new THREE.PlaneGeometry(0.42, 1.48, 2, 8));
     const eaveAngles = [-1.18, -0.62, 0.0, 0.62, 1.18];
     for (let i = 0; i < eaveAngles.length; i++) {
       const ang = eaveAngles[i];
@@ -943,6 +1116,27 @@ export class WorldEnvironmentSystem {
         const post = new THREE.Mesh(eavePostGeom, copperTrimMat);
         post.position.set(sx, -1.65, 0);
         eave.add(post);
+
+        // Wind-swaying crimson-gold silk temple banner hanging cleanly beneath the outer pagoda eave
+        const bMat = this.trackMat(
+          new THREE.ShaderMaterial({
+            vertexShader: SILK_BANNER_VERTEX_SHADER,
+            fragmentShader: SILK_BANNER_FRAGMENT_SHADER,
+            transparent: true,
+            side: THREE.DoubleSide,
+            fog: false,
+            uniforms: {
+              uTime: { value: 0 },
+              uWind: { value: 0.45 },
+              uPhase: { value: i * 1.15 + (sx > 0 ? 0.7 : 0.0) },
+              uIntensity: { value: 0 },
+            },
+          })
+        );
+        const banner = new THREE.Mesh(bannerGeom, bMat);
+        banner.position.set(sx * 0.68, -0.88, 0.46);
+        eave.add(banner);
+        this.act2BannerMats.push(bMat);
       }
       group.add(eave);
     }
@@ -1042,14 +1236,42 @@ export class WorldEnvironmentSystem {
         phase: i * 0.92,
         swayAmp: 0.12 + (i % 3) * 0.05,
       });
+
+      // Warm amber reflected lantern pool shimmering subtly on the rain-slicked stone observatory terrace below!
+      const radFromCenter = Math.hypot(lx, lz + 0.45);
+      if (radFromCenter >= 4.9 && radFromCenter <= 7.8) {
+        const terraceY = radFromCenter < 6.18 ? -3.11 : -3.97;
+        const poolMat = this.trackMat(
+          new THREE.ShaderMaterial({
+            vertexShader: LANTERN_HALO_VERTEX_SHADER,
+            fragmentShader: LANTERN_HALO_FRAGMENT_SHADER,
+            transparent: true,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+            side: THREE.DoubleSide,
+            fog: false,
+            uniforms: {
+              uColorInner: { value: new THREE.Color('#ffbe60') },
+              uColorOuter: { value: new THREE.Color('#d84a12') },
+              uOpacity: { value: 0.44 },
+              uIntensity: { value: 0 },
+            },
+          })
+        );
+        const poolDisc = new THREE.Mesh(this.trackGeom(new THREE.PlaneGeometry(1.75, 1.75)), poolMat);
+        poolDisc.rotation.x = -Math.PI * 0.5;
+        poolDisc.position.set(lx, terraceY, lz);
+        poolDisc.renderOrder = -2;
+        group.add(poolDisc);
+        this.act2WetPoolMats.push(poolMat);
+      }
     }
 
     // 4. 180 GPU-Animated 3D Slanted Silver Monsoon Rain Streaks (strictly outside vessel!)
     group.add(this.buildMonsoonRainSystem(180));
 
-    // 5. Warm Vermilion-Amber & Silver Drizzle Bokeh Motes
-    const motes = this.createBokehMoteSystem(72, 202, '#ff8a34', '#82b6ff', 0.58, 0.92);
-    group.add(motes.points);
+    // 5. Slanted Misty Rain-Sheen Veil (zero floating bokeh/snow dots!)
+    this.addAtmosphereVeil(group, 1, 9.8, Math.PI * 1.15, 5.0, -3.6, -1.2, '#6ea4e8', '#ff984e', 0.18);
 
     return group;
   }
@@ -1128,6 +1350,7 @@ export class WorldEnvironmentSystem {
         flatShading: true,
       })
     );
+    this.act3AquaCrystalMat = aquaCrystalMat;
     const mintCrystalMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: '#56ffd4',
@@ -1140,6 +1363,7 @@ export class WorldEnvironmentSystem {
         flatShading: true,
       })
     );
+    this.act3MintCrystalMat = mintCrystalMat;
     const glacierStoneMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: '#88d4f0',
@@ -1197,11 +1421,36 @@ export class WorldEnvironmentSystem {
       mesh.renderOrder = -12;
       group.add(mesh);
       this.auroraMats.push(mat);
+      this.auroraBaseAmps.push(a.amp);
     }
 
     // 2. Sculpted Pointed Crystal Cathedral Arches strictly BEHIND the upper vessel (`z <= -5.4`, ZERO crossing over arena!)
     const iceArchGeom = this.createArchGeometry(2.55, 3.45, 1.62, 2.55, 0.52, true);
     const iceTrimGeom = this.createBeveledBlockGeometry(2.74, 0.12, 0.64, 0.02);
+    // Delicate luminous cyan crystalline frost-vein Gothic ribs tracing each pointed arch opening!
+    const frostVeinMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#96fff0',
+        roughness: 0.12,
+        metalness: 0.35,
+        emissive: '#34ffd8',
+        emissiveIntensity: 0.95,
+      })
+    );
+    this.act3FrostVeinMat = frostVeinMat;
+    const leftRibCurve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(-0.82, -0.18, 0.30),
+      new THREE.Vector3(-0.70, 0.58, 0.30),
+      new THREE.Vector3(0.0, 0.84, 0.30)
+    );
+    const rightRibCurve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(0.82, -0.18, 0.30),
+      new THREE.Vector3(0.70, 0.58, 0.30),
+      new THREE.Vector3(0.0, 0.84, 0.30)
+    );
+    const leftRibGeom = this.trackGeom(new THREE.TubeGeometry(leftRibCurve, 14, 0.036, 6, false));
+    const rightRibGeom = this.trackGeom(new THREE.TubeGeometry(rightRibCurve, 14, 0.036, 6, false));
+
     const archAngles = [-1.05, -0.52, 0.0, 0.52, 1.05];
     for (let i = 0; i < archAngles.length; i++) {
       const ang = archAngles[i];
@@ -1214,12 +1463,51 @@ export class WorldEnvironmentSystem {
       const trim = new THREE.Mesh(iceTrimGeom, silverTrimMat);
       trim.position.y = 1.78;
       bay.add(trim);
+      // Inlaid luminous frost-vein ribs along both sides of the pointed ice arch
+      bay.add(new THREE.Mesh(leftRibGeom, frostVeinMat));
+      bay.add(new THREE.Mesh(rightRibGeom, frostVeinMat));
       group.add(bay);
     }
 
     // 3. Faceted Translucent Aquamarine Crystal Spires strictly framing outer flanks (r >= 4.4!)
-    const spireBodyGeom = this.trackGeom(new THREE.CylinderGeometry(0.18, 0.54, 4.2, 6));
-    const spireTipGeom = this.trackGeom(new THREE.ConeGeometry(0.18, 1.4, 6));
+    // Non-indexed faceted geometry + ascending cyan-silver specular pulse shader on beatPulse!
+    const tmpSpireBody = new THREE.CylinderGeometry(0.18, 0.54, 4.2, 6);
+    const rawSpireBody = tmpSpireBody.toNonIndexed();
+    tmpSpireBody.dispose();
+    rawSpireBody.computeVertexNormals();
+    const spireBodyGeom = this.trackGeom(rawSpireBody);
+    const tmpSpireTip = new THREE.ConeGeometry(0.18, 1.4, 6);
+    const rawSpireTip = tmpSpireTip.toNonIndexed();
+    tmpSpireTip.dispose();
+    rawSpireTip.computeVertexNormals();
+    const spireTipGeom = this.trackGeom(rawSpireTip);
+
+    const createCrystalPulseMat = (baseHex: string, emissiveHex: string, phase: number): THREE.ShaderMaterial => {
+      const m = this.trackMat(
+        new THREE.ShaderMaterial({
+          vertexShader: CRYSTAL_SPIRE_VERTEX_SHADER,
+          fragmentShader: CRYSTAL_SPIRE_FRAGMENT_SHADER,
+          transparent: true,
+          side: THREE.FrontSide,
+          fog: false,
+          uniforms: {
+            uTime: { value: 0 },
+            uBeatPulse: { value: 0 },
+            uIntensity: { value: 0 },
+            uBaseColor: { value: new THREE.Color(baseHex) },
+            uEmissiveColor: { value: new THREE.Color(emissiveHex) },
+            uPhase: { value: phase },
+          },
+        })
+      );
+      this.act3CrystalPulseMats.push(m);
+      return m;
+    };
+    const aquaPulseMatA = createCrystalPulseMat('#34c4ee', '#0c688c', 0.0);
+    const aquaPulseMatB = createCrystalPulseMat('#38d8f4', '#10769a', 0.52);
+    const mintPulseMatA = createCrystalPulseMat('#36ebb8', '#0a705e', 0.26);
+    const mintPulseMatB = createCrystalPulseMat('#42f4cc', '#0e7c6a', 0.78);
+
     const spirePlacements: { pos: [number, number, number]; scale: number; tilt: [number, number]; mint?: boolean; float?: boolean }[] = [
       { pos: [-4.2, -3.4, -5.6], scale: 1.25, tilt: [0.14, -0.18] },
       { pos: [-2.5, -4.0, -6.7], scale: 1.08, tilt: [0.10, -0.08], mint: true, float: true },
@@ -1242,7 +1530,9 @@ export class WorldEnvironmentSystem {
       cluster.rotation.set(sp.tilt[0], i * 0.7, sp.tilt[1]);
       cluster.scale.setScalar(sp.scale);
 
-      const mat = sp.mint ? mintCrystalMat : aquaCrystalMat;
+      const mat = sp.mint
+        ? (i % 2 === 0 ? mintPulseMatA : mintPulseMatB)
+        : (i % 2 === 0 ? aquaPulseMatA : aquaPulseMatB);
       cluster.add(new THREE.Mesh(spireBodyGeom, mat));
       const tip = new THREE.Mesh(spireTipGeom, mat);
       tip.position.y = 2.75;
@@ -1255,6 +1545,16 @@ export class WorldEnvironmentSystem {
       cluster.add(twin);
 
       group.add(cluster);
+      this.act3CrystalClusters.push({
+        obj: cluster,
+        baseX: sp.pos[0],
+        baseY: sp.pos[1],
+        baseZ: sp.pos[2],
+        amp: 0.12,
+        speed: 0.42 + (i % 4) * 0.09,
+        phase: i * 0.95,
+        baseRotY: i * 0.7,
+      });
       if (sp.float) {
         this.act3FloatingSpires.push({
           obj: cluster,
@@ -1268,9 +1568,55 @@ export class WorldEnvironmentSystem {
       }
     }
 
-    // 4. Sparkling Emerald-Cyan-Violet Ice-Prism Bokeh Motes
-    const motes = this.createBokehMoteSystem(85, 303, '#26ffb8', '#a078ff', 0.72, 1.05);
-    group.add(motes.points);
+    // 3b. Shimmering Cyan-Mint Refracted Prism Shafts bridging adjacent outer crystal spire tips (r >= 4.5, ZERO crossing!)
+    const prismPairs: [number, number][] = [
+      [0, 1],
+      [1, 2],
+      [2, 3],
+      [0, 4],
+      [3, 5],
+      [4, 6],
+    ];
+    const tmpA = new THREE.Vector3();
+    const tmpB = new THREE.Vector3();
+    const tmpDir = new THREE.Vector3();
+    const upAxis = new THREE.Vector3(0, 1, 0);
+    for (let i = 0; i < prismPairs.length; i++) {
+      const a = spirePlacements[prismPairs[i][0]];
+      const b = spirePlacements[prismPairs[i][1]];
+      tmpA.set(a.pos[0], a.pos[1] + 2.5 * a.scale, a.pos[2]);
+      tmpB.set(b.pos[0], b.pos[1] + 2.5 * b.scale, b.pos[2]);
+      const dist = tmpA.distanceTo(tmpB);
+      const beamGeom = this.trackGeom(new THREE.CylinderGeometry(0.11, 0.11, dist, 10, 1, true));
+      const beamMat = this.trackMat(
+        new THREE.ShaderMaterial({
+          vertexShader: SUNBEAM_SHAFT_VERTEX_SHADER,
+          fragmentShader: SUNBEAM_SHAFT_FRAGMENT_SHADER,
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+          fog: false,
+          uniforms: {
+            uTime: { value: 0 },
+            uColor: { value: new THREE.Color(i % 2 === 0 ? '#42ffd0' : '#4ee2ff') },
+            uOpacity: { value: 0.10 },
+            uIntensity: { value: 0 },
+            uPhase: { value: i * 1.15 },
+          },
+        })
+      );
+      const beam = new THREE.Mesh(beamGeom, beamMat);
+      beam.position.copy(tmpA).add(tmpB).multiplyScalar(0.5);
+      tmpDir.copy(tmpB).sub(tmpA).normalize();
+      beam.quaternion.setFromUnitVectors(upAxis, tmpDir);
+      beam.renderOrder = -6;
+      group.add(beam);
+      this.act3PrismBeamMats.push(beamMat);
+    }
+
+    // 4. Drifting Arctic Aurora Ice-Glints Veil (zero floating bokeh/snow dots!)
+    this.addAtmosphereVeil(group, 2, 9.2, Math.PI * 1.12, 4.6, -3.4, -1.0, '#62ffe0', '#b28cff', 0.34);
 
     return group;
   }
@@ -1318,6 +1664,7 @@ export class WorldEnvironmentSystem {
         emissiveIntensity: 0.42,
       })
     );
+    this.act4GoldMat = desertGoldMat;
 
     // 1. Iconic Monument Valley Multi-Arch Floating Aqueduct Bridges
     const aqArchGeom = this.createArchGeometry(2.2, 3.1, 1.38, 2.15, 0.72, false);
@@ -1326,6 +1673,22 @@ export class WorldEnvironmentSystem {
     const aqPierGeom = this.createBeveledBlockGeometry(0.62, 4.4, 0.68, 0.03);
     const wingDeckSlabGeom = this.createBeveledBlockGeometry(6.7, 0.24, 0.96, 0.025);
     const wingTrimGeom = this.createBeveledBlockGeometry(6.7, 0.08, 0.14, 0.012);
+    const sunMedDiscGeom = this.trackGeom(new THREE.CircleGeometry(0.32, 24));
+    const sunMedRingGeom = this.trackGeom(new THREE.TorusGeometry(0.33, 0.032, 8, 24));
+    const sunMedMat = this.trackMat(
+      new THREE.ShaderMaterial({
+        vertexShader: SUN_MEDALLION_VERTEX_SHADER,
+        fragmentShader: SUN_MEDALLION_FRAGMENT_SHADER,
+        transparent: true,
+        side: THREE.DoubleSide,
+        fog: false,
+        uniforms: {
+          uTime: { value: 0 },
+          uIntensity: { value: 0 },
+        },
+      })
+    );
+    this.act4SunMedallionMats.push(sunMedMat);
 
     const upperBays = [-2, -1, 0, 1, 2];
     for (const idx of upperBays) {
@@ -1344,6 +1707,14 @@ export class WorldEnvironmentSystem {
       const goldLine = new THREE.Mesh(goldRailGeom, desertGoldMat);
       goldLine.position.set(0, 1.82, 0.36);
       bay.add(goldLine);
+
+      // Glowing gilded rose-window sun medallion inset above each Monument Valley aqueduct arch spandrel!
+      const medDisc = new THREE.Mesh(sunMedDiscGeom, sunMedMat);
+      medDisc.position.set(0, 1.12, 0.42);
+      bay.add(medDisc);
+      const medRing = new THREE.Mesh(sunMedRingGeom, desertGoldMat);
+      medRing.position.set(0, 1.12, 0.43);
+      bay.add(medRing);
 
       const pier = new THREE.Mesh(aqPierGeom, plumStoneMat);
       pier.position.set(1.06, -3.4, 0);
@@ -1425,15 +1796,47 @@ export class WorldEnvironmentSystem {
         amp: 0.24,
         speed: 0.72,
         phase: ms.phase,
+        pyramid: cap,
+        ring,
       });
     }
 
-    // 3. Warm Rose-Gold Sunset Sunbeam Shafts & Apricot Bokeh Motes
+    // 3. Warm Rose-Gold Sunset Sunbeam Shafts + Boss/Mirage Golden Shimmer Beams & Apricot Bokeh Motes
     this.addSunbeamShaft(group, [-3.6, -0.8, -5.6], [0.24, 0.18, -0.44], 0.85, 2.45, 13.0, '#ff9c4e', 0.11, 0.8);
     this.addSunbeamShaft(group, [3.6, -0.8, -5.6], [0.24, -0.18, 0.44], 0.85, 2.45, 13.0, '#ff7864', 0.11, 2.4);
 
-    const motes = this.createBokehMoteSystem(76, 404, '#ffba5a', '#ff7664', 0.62, 1.0);
-    group.add(motes.points);
+    // Flanking warm golden mirage shimmer beams that intensify during Boss 4 & Mirage Gales
+    for (const side of [-1, 1]) {
+      const bGeom = this.trackGeom(new THREE.CylinderGeometry(0.62, 1.95, 11.5, 16, 1, true));
+      const bMat = this.trackMat(
+        new THREE.ShaderMaterial({
+          vertexShader: SUNBEAM_SHAFT_VERTEX_SHADER,
+          fragmentShader: SUNBEAM_SHAFT_FRAGMENT_SHADER,
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+          fog: false,
+          uniforms: {
+            uTime: { value: 0 },
+            uColor: { value: new THREE.Color('#ffd072') },
+            uOpacity: { value: 0.08 },
+            uIntensity: { value: 0 },
+            uPhase: { value: side > 0 ? 1.4 : 3.8 },
+          },
+        })
+      );
+      const bMesh = new THREE.Mesh(bGeom, bMat);
+      bMesh.position.set(side * 5.6, -1.2, -1.8);
+      bMesh.rotation.set(0.14, side * -0.22, side * 0.34);
+      bMesh.renderOrder = 1;
+      group.add(bMesh);
+      this.act4BossBeamMats.push(bMat);
+    }
+
+    // Layered drifting rose-apricot sunset cloud ribbons gliding gently along the Monument Valley horizon
+    this.addAtmosphereVeil(group, 3, 9.4, Math.PI * 1.14, 4.2, -3.5, -0.9, '#ffbe62', '#ff7864', 0.28);
+    this.addAtmosphereVeil(group, 3, 11.4, Math.PI * 1.24, 4.8, -2.2, -1.8, '#ff8478', '#ffd88c', 0.24);
 
     return group;
   }
@@ -1464,6 +1867,7 @@ export class WorldEnvironmentSystem {
         emissiveIntensity: 0.95,
       })
     );
+    this.act5WhiteGoldMat = whiteGoldMat;
     const amethystSeamMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: '#a87eff',
@@ -1473,6 +1877,7 @@ export class WorldEnvironmentSystem {
         emissiveIntensity: 1.15,
       })
     );
+    this.act5AmethystMat = amethystSeamMat;
 
     // 1. Monumental Blazing White-Gold & Diamond Solar Eclipse Corona Ring (100% pitch-black core!)
     this.eclipseCoronaMat = this.trackMat(
@@ -1488,6 +1893,7 @@ export class WorldEnvironmentSystem {
           uTime: { value: 0 },
           uIntensity: { value: 0 },
           uOpacity: { value: 1.0 },
+          uPhase3: { value: 0 },
         },
       })
     );
@@ -1594,9 +2000,8 @@ export class WorldEnvironmentSystem {
       });
     }
 
-    // 4. Amethyst & Platinum Starlight Bokeh Motes (strictly excluded from the upper Eclipse Moon silhouette!)
-    const motes = this.createBokehMoteSystem(72, 505, '#ffebb8', '#a07eff', 0.58, 0.88, 3.8, 9.4, true);
-    group.add(motes.points);
+    // 4. Lower Abyss Deep Amethyst-Silver Astral Nebula Dust Veil (zero floating bokeh/snow dots & zero moon overlap!)
+    this.addAtmosphereVeil(group, 4, 8.6, Math.PI * 0.95, 3.8, -5.6, 0.6, '#5c30b8', '#98a6f4', 0.22, Math.PI);
 
     return group;
   }

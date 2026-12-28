@@ -47,10 +47,20 @@ uniform vec3 uRimLightColor;
 uniform float uSpectralShift;
 uniform float uOverdrive;
 uniform float uZoneActive;
+uniform float uAudioBass;
+uniform float uBeatPulse;
+uniform float uVortexSpin; // 0..1 Boss 5 Phase 3 deep-basin relativistic caustic vortex swirl
+uniform float uSplitBridge; // 0..1 Twin-Vessel dual condenser lenses (also auto-active on uFrameShape == 3)
+uniform vec4 uLassoGlow; // (cx, cy, radius, strength01) projected golden tension caustic beneath closing lasso
+uniform vec4 uThermalRing; // (radius, intensity, inhalingFlag, 0) Boss 3 deep-basin thermal illumination
 uniform vec4 uFocalSpot; // (fx, fy, radius, active01) projected onto deep -1.85m condenser basin!
 
 varying vec2 vUv;
 varying vec3 vWorldPos;
+
+float sq(float x) {
+  return x * x;
+}
 
 float hash21(vec2 p) {
   p = fract(p * vec2(234.34, 435.345));
@@ -185,6 +195,7 @@ void main() {
 
   // Act-Matched Illuminated Deep Optical Condenser Basin at y = -1.85m!
   // Looking DOWN through the translucent soap film reveals each Act's distinct sunken sanctuary!
+  float splitAmt = clamp(max(uSplitBridge, uFrameShape == 3 ? 1.0 : 0.0), 0.0, 1.0);
   vec3 actWellTint = mix(uSkyTop * 0.14, uSkyHorizon * 0.12, 0.45);
   if (uActIndex == 5) {
     actWellTint = vec3(0.008, 0.009, 0.018);
@@ -192,11 +203,29 @@ void main() {
   vec3 coolSlate = mix(vec3(0.018, 0.024, 0.038), uFloorTint * vec3(0.58, 0.68, 0.86), 0.36);
   float wellMask = 1.0 - smoothstep(0.68, 1.02, r);
   float centerLens = exp(-r * r * 3.0);
+
+  // Twin-Basin Dual Condenser Lenses on Split-Film Chambers (Left -0.46, Right +0.46)
+  vec2 leftRel = arenaPos - vec2(-0.46, 0.0);
+  vec2 rightRel = arenaPos - vec2(0.46, 0.0);
+  float dLeft = length(leftRel);
+  float dRight = length(rightRel);
+  float dualLensGlow = (exp(-dLeft * dLeft * 8.8) + exp(-dRight * dRight * 8.8)) * 0.92;
+  float bridgeDividerShadow = exp(-sq(arenaPos.x / 0.095)) * (1.0 - smoothstep(0.84, 0.99, abs(arenaPos.y)));
+  float lensCore = mix(centerLens, dualLensGlow * (1.0 - bridgeDividerShadow * 0.72), splitAmt);
+
   vec3 condenserWell = mix(
     coolSlate,
-    actWellTint + uKeyLightColor * (0.042 + centerLens * 0.068),
+    actWellTint + uKeyLightColor * (0.042 + lensCore * 0.078),
     wellMask
   );
+  // Subtle warm-gold vs cool-sapphire dual optical lens tint on twin basins!
+  if (splitAmt > 0.01) {
+    vec3 twinLensTint =
+      mix(uKeyLightColor, vec3(0.98, 0.76, 0.34), 0.45) * exp(-dLeft * dLeft * 11.0) * 0.085 +
+      mix(uRimLightColor, vec3(0.42, 0.78, 1.04), 0.45) * exp(-dRight * dRight * 11.0) * 0.085;
+    condenserWell += twinLensTint * wellMask * splitAmt;
+    condenserWell *= (1.0 - bridgeDividerShadow * 0.42 * splitAmt);
+  }
   vec3 slateBase = condenserWell * (0.78 + fineGrain * 0.34);
 
   if (uHasAlbedo > 0.5) {
@@ -209,14 +238,35 @@ void main() {
   // Submerged precision brass/titanium condenser reticle rings inside the deep 3D basin!
   // Viewed in real 3D parallax 1.85m beneath the translucent soap film!
   float ang = atan(vWorldPos.z, vWorldPos.x);
-  float subRingA = smoothstep(0.024, 0.003, abs(distM - uArenaRadius * 0.38)) * wellMask;
-  float subRingB = smoothstep(0.022, 0.003, abs(distM - uArenaRadius * 0.68)) * wellMask;
+  float singleFade = 1.0 - splitAmt * 0.82;
+  float subRingA = smoothstep(0.024, 0.003, abs(distM - uArenaRadius * 0.38)) * wellMask * singleFade;
+  float subRingB = smoothstep(0.022, 0.003, abs(distM - uArenaRadius * 0.68)) * wellMask * singleFade;
   float subTicks = smoothstep(0.010, 0.0, abs(sin(ang * 18.0))) *
                    smoothstep(uArenaRadius * 0.62, uArenaRadius * 0.66, distM) *
-                   smoothstep(uArenaRadius * 0.74, uArenaRadius * 0.70, distM) * wellMask;
+                   smoothstep(uArenaRadius * 0.74, uArenaRadius * 0.70, distM) * wellMask * singleFade;
   float subCross = smoothstep(0.008, 0.0, abs(sin(ang * 2.0))) *
                    smoothstep(uArenaRadius * 0.88, uArenaRadius * 0.36, distM) *
-                   smoothstep(uArenaRadius * 0.14, uArenaRadius * 0.22, distM) * wellMask;
+                   smoothstep(uArenaRadius * 0.14, uArenaRadius * 0.22, distM) * wellMask * singleFade;
+
+  // Dual counter-rotating mini astrolabe condenser rings on Split-Film chambers!
+  float twinRings = 0.0;
+  float twinTicks = 0.0;
+  if (splitAmt > 0.01) {
+    float angL = atan(leftRel.y, leftRel.x) + uTime * 0.22;
+    float angR = atan(rightRel.y, rightRel.x) - uTime * 0.22;
+    float lOuter = smoothstep(0.016, 0.002, abs(dLeft - 0.36));
+    float lInner = smoothstep(0.014, 0.002, abs(dLeft - 0.21));
+    float rOuter = smoothstep(0.016, 0.002, abs(dRight - 0.36));
+    float rInner = smoothstep(0.014, 0.002, abs(dRight - 0.21));
+    float lTick = smoothstep(0.014, 0.0, abs(sin(angL * 12.0))) *
+                  smoothstep(0.31, 0.34, dLeft) * smoothstep(0.41, 0.38, dLeft);
+    float rTick = smoothstep(0.014, 0.0, abs(sin(angR * 12.0))) *
+                  smoothstep(0.31, 0.34, dRight) * smoothstep(0.41, 0.38, dRight);
+    float bridgeRail = smoothstep(0.014, 0.002, abs(abs(arenaPos.x) - 0.072)) *
+                       (1.0 - smoothstep(0.76, 0.94, abs(arenaPos.y)));
+    twinRings = (lOuter + lInner * 0.85 + rOuter + rInner * 0.85 + bridgeRail * 0.72) * wellMask * splitAmt;
+    twinTicks = (lTick + rTick) * wellMask * splitAmt;
+  }
 
   float rTrack1 = smoothstep(0.022, 0.002, abs(distM - uArenaRadius * 1.18));
   float rTrack2 = smoothstep(0.018, 0.002, abs(distM - uArenaRadius * 1.54));
@@ -236,7 +286,7 @@ void main() {
   vec3 satinTitanium = vec3(0.22, 0.26, 0.34);
   vec3 warmChampagne = vec3(0.46, 0.36, 0.22);
   vec3 inlayCol =
-    warmChampagne * (subRingA * 0.55 + subRingB * 0.48 + subTicks * 0.42 + rTrack2 * 0.34 + majorTicks * 0.30) +
+    warmChampagne * (subRingA * 0.55 + subRingB * 0.48 + subTicks * 0.42 + twinRings * 0.58 + twinTicks * 0.46 + rTrack2 * 0.34 + majorTicks * 0.30) +
     satinTitanium * (subCross * 0.32 + rTrack1 * 0.38 + rTrack3 * 0.24 + minorTicks * 0.22 + cardinals * 0.20);
 
   // Studio directional + honed-slate specular lighting
@@ -252,7 +302,7 @@ void main() {
 
   float ndl = clamp(dot(N, L1) * 0.72 + dot(N, L2) * 0.28, 0.30, 1.0);
   float slateSpec = pow(max(dot(N, H1), 0.0), 42.0) * 0.065;
-  float inlaySpec = pow(max(dot(N, H1), 0.0), 76.0) * (subRingA + subRingB + rTrack1 + rTrack2 + majorTicks) * 0.32;
+  float inlaySpec = pow(max(dot(N, H1), 0.0), 76.0) * (subRingA + subRingB + twinRings + rTrack1 + rTrack2 + majorTicks) * 0.32;
 
   vec3 tableCol = (slateBase + inlayCol) * ndl + uKeyLightColor * (slateSpec + inlaySpec);
 
@@ -269,7 +319,20 @@ void main() {
   if (r < 0.94) {
     float apertureMask = 1.0 - smoothstep(0.56, 0.91, r);
     if (apertureMask > 0.001) {
-      caustics += sampleRefractedCaustics(arenaPos) * apertureMask;
+      vec2 samplePos = arenaPos;
+      if (uVortexSpin > 0.005) {
+        float vR = length(arenaPos);
+        float swirlAng = uVortexSpin * 1.45 * exp(-vR * 1.9) + uTime * 0.35 * uVortexSpin;
+        float cs = cos(swirlAng);
+        float sn = sin(swirlAng);
+        samplePos = vec2(arenaPos.x * cs - arenaPos.y * sn, arenaPos.x * sn + arenaPos.y * cs);
+      }
+      caustics += sampleRefractedCaustics(samplePos) * apertureMask;
+      if (uVortexSpin > 0.005) {
+        float vR = length(arenaPos);
+        float arms = pow(max(0.0, 0.5 + 0.5 * sin(ang * 4.0 + vR * 15.0 - uTime * 5.0)), 4.0);
+        caustics += vec3(1.08, 0.92, 0.62) * arms * exp(-vR * 1.5) * uVortexSpin * apertureMask * 0.38;
+      }
     }
     // Projected golden optical caustic disc directly beneath Act 1's Solar Focal Spot!
     if (uFocalSpot.w > 0.01) {
@@ -277,20 +340,50 @@ void main() {
       float fGlow = exp(-fDist * fDist * 2.2) * uFocalSpot.w * apertureMask;
       caustics += vec3(1.15, 0.84, 0.30) * fGlow * 0.45;
     }
+    // Projected golden tension-ring caustic beneath a closing Bubble-Lasso!
+    if (uLassoGlow.w > 0.01) {
+      float lDist = length(arenaPos - uLassoGlow.xy) / max(0.09, uLassoGlow.z);
+      float lRing = exp(-sq((lDist - 0.94) / 0.16)) * uLassoGlow.w * apertureMask;
+      caustics += vec3(1.12, 0.84, 0.34) * lRing * 0.42;
+    }
+    // Projected Boss 3 Glassblower's Lung molten-gold -> icy-cyan thermal ring on deep condenser basin!
+    if (uThermalRing.y > 0.01) {
+      float tRad = max(0.05, uThermalRing.x);
+      float tBand = exp(-sq((r - tRad) / 0.095)) * uThermalRing.y * apertureMask;
+      vec3 tCol = uThermalRing.z > 0.5
+        ? vec3(0.32, 0.86, 1.18)
+        : mix(vec3(1.22, 0.58, 0.16), vec3(0.32, 0.96, 1.18), smoothstep(0.24, 0.80, tRad) * 0.78);
+      caustics += tCol * tBand * 0.52;
+    }
+    // Twin-Basin dual optical condenser caustic halos flanking the central aqueduct bridge!
+    if (splitAmt > 0.01) {
+      float lLensRing = exp(-sq((dLeft - 0.34) / 0.09));
+      float rLensRing = exp(-sq((dRight - 0.34) / 0.09));
+      float pulseL = 0.72 + 0.28 * sin(uTime * 2.4 + dLeft * 9.0);
+      float pulseR = 0.72 + 0.28 * sin(uTime * 2.4 - dRight * 9.0 + 1.57);
+      vec3 twinCaustic =
+        mix(uKeyLightColor, vec3(1.06, 0.82, 0.38), 0.5) * lLensRing * pulseL * 0.26 +
+        mix(uRimLightColor, vec3(0.46, 0.84, 1.12), 0.5) * rLensRing * pulseR * 0.26;
+      caustics = caustics * (1.0 - bridgeDividerShadow * 0.48 * splitAmt) + twinCaustic * apertureMask * splitAmt;
+    }
   }
 
   float fever = max(uOverdrive, uZoneActive);
-  // Deepened -1.85m condenser basin perimeter rim glow & harmonic astrolabe pulse during climaxes/Prism Zone
+  // Deepened -1.85m condenser basin perimeter rim glow + sympathetic Audio FFT astrolabe heartbeat
   float basinRimRing = smoothstep(0.66, 0.88, r) * (1.0 - smoothstep(0.90, 0.98, r));
   float rimHarmonic = 0.68 + 0.32 * sin(ang * 8.0 - uTime * (2.6 + fever * 4.5));
-  vec3 basinRimCol = mix(uKeyLightColor * 0.55 + uRimLightColor * 0.45, vec3(1.18, 0.90, 0.38), fever * 0.72);
-  vec3 climaxRimGlow = basinRimCol * basinRimRing * rimHarmonic * (0.12 + fever * 0.44);
+  vec3 basinRimCol = mix(uKeyLightColor * 0.55 + uRimLightColor * 0.45, vec3(1.18, 0.90, 0.38), clamp(fever * 0.72 + uBeatPulse * 0.35, 0.0, 1.0));
+  vec3 climaxRimGlow = basinRimCol * basinRimRing * rimHarmonic * (0.12 + fever * 0.44 + uBeatPulse * 0.24);
+
+  // Subtle musical beat shimmer pulsing along submerged astrolabe condenser rings
+  vec3 audioAstrolabeGlow = mix(uKeyLightColor, vec3(0.76, 0.90, 1.12), 0.45) *
+                            (subRingA + subRingB + twinRings * 0.85) * (uAudioBass * 0.16 + uBeatPulse * 0.26);
 
   float tableFalloff = smoothstep(13.5, 2.6, distM);
   vec3 conservatoryAmbient = mix(vec3(0.010, 0.014, 0.024), uSkyTop * 0.08, 0.45);
   vec3 zoneGoldBoost = mix(vec3(1.0), vec3(1.16, 0.96, 0.56), uZoneActive * 0.55);
-  float causticGain = 0.92 + fever * 0.42;
-  vec3 col = mix(conservatoryAmbient, tableCol + climaxRimGlow + min(vec3(0.95), caustics * zoneGoldBoost * causticGain), tableFalloff);
+  float causticGain = 0.92 + fever * 0.42 + uAudioBass * 0.16 + uBeatPulse * 0.18;
+  vec3 col = mix(conservatoryAmbient, tableCol + climaxRimGlow + audioAstrolabeGlow + min(vec3(0.95), caustics * zoneGoldBoost * causticGain), tableFalloff);
 
   gl_FragColor = vec4(col, 1.0);
 }
@@ -321,6 +414,12 @@ export function createCausticsMaterial(opticalTexture: THREE.Texture): THREE.Sha
       uSpectralShift: { value: 0 },
       uOverdrive: { value: 0 },
       uZoneActive: { value: 0 },
+      uAudioBass: { value: 0 },
+      uBeatPulse: { value: 0 },
+      uVortexSpin: { value: 0 },
+      uSplitBridge: { value: 0 },
+      uLassoGlow: { value: new THREE.Vector4(0, 0, 0.22, 0) },
+      uThermalRing: { value: new THREE.Vector4(0, 0, 0, 0) },
       uFocalSpot: { value: new THREE.Vector4(0, 0, 0.24, 0) },
     },
   });

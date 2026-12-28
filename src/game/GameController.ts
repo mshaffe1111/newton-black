@@ -38,11 +38,21 @@ import type {
   ThemeId,
   Vec2,
 } from '../contracts/types';
-import { AudioEngine } from '../audio/AudioEngine';
+import { AudioEngine, type AudioFftBands } from '../audio/AudioEngine';
+import {
+  computeLassoPreviewBounds,
+  detectClosedLassoLoop,
+  findChainBubbleNeighbors,
+  isCurvingTowardClosure,
+  pointInPolygon,
+  type BubbleChainArc,
+  type SoapBubbleCage,
+} from '../sim/bubbleLasso';
 import { SoapFilmField } from '../sim/fluidField';
 import {
   compileReagentStats,
   computeChamberStars,
+  computeLiveStarProgress,
   computeShredPoints,
   detectActiveSynergies,
   getSynergyPartners,
@@ -51,14 +61,60 @@ import {
 import {
   getDailyBestScore as readDailyBestScore,
   isChamberUnlocked as checkChamberUnlocked,
+  loadGyroEnabled,
   loadSaveData,
   mergeAudioSettings,
+  persistGyroEnabled,
   persistSaveData,
   recordDailyScore,
   setSaveQualityPreference,
 } from '../sim/saveStore';
 
-const LOCAL_BUILD_ID = 'nb-20261227-002';
+const LOCAL_BUILD_ID = 'nb-20261227-003';
+
+export type EcologyRole = 'manta' | 'weaver' | 'mimic';
+
+export interface GameplayEnemyEntity extends EnemyEntity {
+  ecologyRole?: EcologyRole;
+  mimicRevealed?: boolean;
+}
+
+export interface SilkFilament {
+  id: number;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  cutProgress: number;
+}
+
+export interface SolarBeamHazard {
+  angle: number;
+  width: number;
+  intensity: number;
+}
+
+export interface RivalStylusState {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  active: boolean;
+  trail: Vec2[];
+}
+
+export interface BroodEggSac {
+  id: number;
+  x: number;
+  y: number;
+  progress: number;
+}
+
+export interface ThermalRingState {
+  radius: number;
+  intensity: number;
+  inhaling: boolean;
+}
 
 export interface GameplayRenderFrameData extends RenderFrameData {
   cameraPunch?: number;
@@ -78,6 +134,24 @@ export interface GameplayRenderFrameData extends RenderFrameData {
   vesselTilt?: Vec2;
   parallaxTarget?: Vec2;
   isVictoryMode?: boolean;
+  bubbles?: SoapBubbleCage[];
+  lassoPreview?: Vec2[];
+  lassoGlow?: { x: number; y: number; radius: number; strength: number } | null;
+  bubbleChainArcs?: BubbleChainArc[];
+  audioBands?: AudioFftBands;
+  isZenMode?: boolean;
+  relicPreviewBoss?: number | null;
+  relicOrbit?: { yaw: number; pitch: number };
+  silkFilaments?: SilkFilament[];
+  solarBeams?: SolarBeamHazard[];
+  rivalStylus?: RivalStylusState | null;
+  gateAngle?: number;
+  catenoidBreath?: number;
+  bossPhase?: number;
+  bossActive?: boolean;
+  vistaPulse?: number;
+  broodEggs?: BroodEggSac[];
+  thermalRing?: ThermalRingState | null;
 }
 
 export interface GameplayHudSnapshot extends HudSnapshot {
@@ -96,6 +170,18 @@ export interface GameplayHudSnapshot extends HudSnapshot {
   dailyTwistLabel?: string;
   dailyBestScore?: number;
   dailyNewBest?: boolean;
+  bubbles?: SoapBubbleCage[];
+  bubbleCount?: number;
+  audioBands?: AudioFftBands;
+  isZenMode?: boolean;
+  zenActIndex?: number;
+  zenAmbient?: boolean;
+  relicPreviewBoss?: number | null;
+  gyroEnabled?: boolean;
+  bubbleHintReady?: boolean;
+  liveStars?: number;
+  nextStarScore?: number | null;
+  newlyUnlockedRelicBoss?: number | null;
 }
 
 interface ZoneCascadeEvent {
@@ -218,7 +304,7 @@ export class GameController implements IGameController {
   private previewActIndex: number | null = null;
 
   private holes: HoleEntity[] = [];
-  private enemies: EnemyEntity[] = [];
+  private enemies: GameplayEnemyEntity[] = [];
   private dews: DewEntity[] = [];
   private boss: BossRuntime | null = null;
   private bossTelegraphed = false;
@@ -303,6 +389,60 @@ export class GameController implements IGameController {
   private bossPhaseBannerTimer = 0;
   private titleAmbientPulseTimer = 1.4;
 
+  // Milestone 1: 3D Floating Soap Bubble-Lasso, Zen Optical Sandbox, 3D Relic Gallery & Real-Phone Gyroscope
+  private bubbles: SoapBubbleCage[] = [];
+  private trappedEnemyIdsSet = new Set<number>();
+  private dragTrail: Vec2[] = [];
+  private isZenMode = false;
+  private zenActIndex = 1;
+  private relicPreviewBoss: number | null = null;
+  private relicOrbit: { yaw: number; pitch: number } = { yaw: 0.35, pitch: 0.12 };
+  private gyroEnabled = false;
+  private gyroTarget: Vec2 = { x: 0, y: 0 };
+  private gyroTilt: Vec2 = { x: 0, y: 0 };
+  private lastScreenX = 0;
+  private lastScreenY = 0;
+  private fallbackAudioBands: AudioFftBands = { bass: 0, mid: 0, treble: 0, energy: 0, beatPulse: 0 };
+  private boundOnDeviceOrientation: (e: DeviceOrientationEvent) => void;
+
+  // Milestone 2: Living Creature Ecology, Boss Set-Pieces, Morphing Arenas & Zen ASMR Chimes
+  private silkFilaments: SilkFilament[] = [];
+  private silkFilamentOwners = new Map<number, number>();
+  private solarBeams: SolarBeamHazard[] = [];
+  private solarDeflectCooldown = 0;
+  private rivalStylus: RivalStylusState | null = null;
+  private duelParryCooldown = 0;
+  private gateAngle = 0;
+  private catenoidBreath = 0;
+  private vistaPulseTimer = 2.0;
+  private zenAmbient = false;
+  private zenAmbientTimer = 2.0;
+  private zenAmbientBeatCount = 0;
+
+  // Milestone 3A: Bubble-Chain Domino Cascade + Rising Loop-Trace Shimmer
+  private pendingBubbleChains: Array<{
+    bubbleId: number;
+    timer: number;
+    originX: number;
+    originY: number;
+    originZ: number;
+    step: number;
+    trappedTotal: number;
+    trigger: 'tap' | 'slash';
+  }> = [];
+  private bubbleChainArcs: BubbleChainArc[] = [];
+  private lassoShimmerStep = 0;
+  private lassoShimmerDist = 0;
+
+  // Milestone 3B: Live 3-Star Milestones, Boss 1 Amber Eggs, Boss 3 Thermal Ring & Boss Relic Victory Unlock
+  private liveStarsEarned = 0;
+  private newlyUnlockedRelicBoss: number | null = null;
+  private broodEggs: BroodEggSac[] = [];
+  private broodEggSpawnTimer = 3.2;
+  private thermalRing: ThermalRingState | null = null;
+  private thermalCycleTimer = 2.8;
+  private thermalQuenchCooldown = 0;
+
   // Guided 4-Beat Interactive Show-Don't-Tell Onboarding ("First Touch" on c1_1)
   private onboarding: OnboardingState = {
     active: false,
@@ -353,6 +493,8 @@ export class GameController implements IGameController {
     this.boundOnPointerMove = (e) => this.handlePointerMove(e);
     this.boundOnPointerUp = (e) => this.handlePointerUp(e);
     this.boundOnKeyDown = (e) => this.handleKeyDown(e);
+    this.boundOnDeviceOrientation = (e) => this.handleDeviceOrientation(e);
+    this.gyroEnabled = loadGyroEnabled();
   }
 
   async start(): Promise<void> {
@@ -366,6 +508,9 @@ export class GameController implements IGameController {
     window.addEventListener('pointerup', this.boundOnPointerUp);
     window.addEventListener('pointercancel', this.boundOnPointerUp);
     window.addEventListener('keydown', this.boundOnKeyDown);
+    if (this.gyroEnabled && typeof window !== 'undefined') {
+      window.addEventListener('deviceorientation', this.boundOnDeviceOrientation);
+    }
 
     this.installDiagnosticHandle();
     this.audio.playMusic('bgm_title');
@@ -494,6 +639,91 @@ export class GameController implements IGameController {
     }
   }
 
+  private playBubbleInflateAudio(radius: number, panX: number): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playBubbleInflate(radius, panX);
+    } else {
+      this.audio.playSfx('sfx_pearl_pop', 1.25, 0.72);
+    }
+  }
+
+  private playBubblePopAudio(trappedCount: number, panX: number): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playBubblePopChord(trappedCount, panX);
+    } else {
+      this.audio.playSfx('sfx_shred_combo', 1.25, 0.96);
+    }
+  }
+
+  private playAirSutureAudio(panX: number): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playAirSutureChord(panX);
+    } else {
+      this.audio.playSfx('sfx_stitch_weld', 1.38, 0.96);
+    }
+  }
+
+  private playLassoShimmerAudio(progress01: number, panX: number): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playLassoShimmer(progress01, panX);
+    }
+  }
+
+  private playBubbleChainAudio(step: number, trappedTotal: number, panX: number): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playBubbleChainChord(step, trappedTotal, panX);
+    } else {
+      this.audio.playSfx('sfx_shred_combo', 1.2 + step * 0.14, 0.98);
+    }
+  }
+
+  private playShutterAudio(): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playShutterChime();
+    } else {
+      this.audio.playSfx('sfx_ui_blade', 1.45, 0.8);
+    }
+  }
+
+  private playStarEarnedAudio(starIndex: 1 | 2 | 3): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playStarEarnedChime(starIndex);
+    } else {
+      this.audio.playSfx('sfx_pearl_pop', 1.2 + starIndex * 0.12, 0.72);
+    }
+  }
+
+  private playBroodCrushAudio(panX: number): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playBroodCrushChord(panX);
+    } else {
+      this.audio.playSfx('sfx_shred_combo', 1.24, 0.92);
+    }
+  }
+
+  private playThermalQuenchAudio(panX: number): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playThermalQuenchChord(panX);
+    } else {
+      this.audio.playSfx('sfx_stitch_weld', 1.42, 0.96);
+    }
+  }
+
+  private playRelicUnlockAudio(): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playRelicUnlockFanfare();
+    } else {
+      this.audio.playSfx('sfx_pearl_pop', 1.35, 0.95);
+    }
+  }
+
+  private getLiveAudioBands(): AudioFftBands {
+    if (this.audio instanceof AudioEngine) {
+      return this.audio.getAudioBands();
+    }
+    return this.fallbackAudioBands;
+  }
+
   getRenderer(): IRendererEngine {
     return this.renderer;
   }
@@ -560,7 +790,9 @@ export class GameController implements IGameController {
       overdriveActive: this.overdriveActive,
       zoneActive: this.overdriveActive,
       feverProgress: this.resonance,
-      actIndex: this.previewActIndex ?? (this.phase === 'title' || this.phase === 'atelier' ? 1 : this.act.number),
+      actIndex: this.isZenMode
+        ? this.zenActIndex
+        : this.previewActIndex ?? (this.phase === 'title' || this.phase === 'atelier' ? 1 : this.act.number),
       cascadeMultiplier: this.chain > 0 ? Math.pow(2, Math.min(5, this.chain - 1)) : 1,
       clutchWelds: this.clutchWeldsTotal,
       clutchWeldsTotal: this.clutchWeldsTotal,
@@ -574,6 +806,30 @@ export class GameController implements IGameController {
           ? Math.max(readDailyBestScore(this.save, this.activeDailyKey), Math.round(this.score))
           : readDailyBestScore(this.save, getTodayDateKey()),
       dailyNewBest: this.mode === 'daily' && this.dailyNewBest ? true : undefined,
+      bubbles: this.bubbles,
+      bubbleCount: this.bubbles.length,
+      audioBands: this.getLiveAudioBands(),
+      isZenMode: this.isZenMode,
+      zenActIndex: this.zenActIndex,
+      zenAmbient: this.zenAmbient,
+      relicPreviewBoss: this.relicPreviewBoss,
+      gyroEnabled: this.gyroEnabled,
+      bubbleHintReady:
+        !this.onboarding.active &&
+        !this.isZenMode &&
+        this.phase === 'playing' &&
+        this.enemies.length >= 2 &&
+        this.bubbles.length === 0 &&
+        (this.chamber.index >= 2 || this.mode === 'endless'),
+      liveStars:
+        !this.isZenMode && this.chamber.parScore > 0
+          ? computeLiveStarProgress(this.score, this.chamber.parScore).liveStars
+          : 0,
+      nextStarScore:
+        !this.isZenMode && this.chamber.parScore > 0
+          ? computeLiveStarProgress(this.score, this.chamber.parScore).nextStarScore
+          : null,
+      newlyUnlockedRelicBoss: this.phase === 'victory' ? this.newlyUnlockedRelicBoss : null,
     };
   }
 
@@ -589,6 +845,8 @@ export class GameController implements IGameController {
 
   startCampaignChamber(chamberId: ChamberId): void {
     this.audio.unlock();
+    this.isZenMode = false;
+    this.relicPreviewBoss = null;
     this.mode = 'campaign';
     this.rng = Math.random;
     const nextChamber = getChamberById(chamberId);
@@ -602,6 +860,8 @@ export class GameController implements IGameController {
   startEndless(): void {
     this.audio.unlock();
     this.audio.playSfx('sfx_ui_blade');
+    this.isZenMode = false;
+    this.relicPreviewBoss = null;
     this.mode = 'endless';
     this.endlessWave = 1;
     this.activeReagents = [];
@@ -613,6 +873,8 @@ export class GameController implements IGameController {
   startDaily(): void {
     this.audio.unlock();
     this.audio.playSfx('sfx_ui_blade');
+    this.isZenMode = false;
+    this.relicPreviewBoss = null;
     this.mode = 'daily';
     this.activeDailyKey = getTodayDateKey();
     this.rng = mulberry32(hashDateKey(this.activeDailyKey));
@@ -823,6 +1085,28 @@ export class GameController implements IGameController {
     this.stats = compileReagentStats(this.activeReagents);
     this.previewThemeId = null;
     this.previewActIndex = null;
+    this.relicPreviewBoss = null;
+    this.bubbles = [];
+    this.trappedEnemyIdsSet.clear();
+    this.dragTrail = [];
+    this.pendingBubbleChains = [];
+    this.bubbleChainArcs = [];
+    this.silkFilaments = [];
+    this.silkFilamentOwners.clear();
+    this.solarBeams = [];
+    this.solarDeflectCooldown = 0;
+    this.rivalStylus = null;
+    this.duelParryCooldown = 0;
+    this.broodEggs = [];
+    this.broodEggSpawnTimer = 3.0;
+    this.thermalRing = null;
+    this.thermalCycleTimer = 2.6;
+    this.thermalQuenchCooldown = 0;
+    this.liveStarsEarned = 0;
+    this.newlyUnlockedRelicBoss = null;
+    this.gateAngle = 0;
+    this.catenoidBreath = 0;
+    this.vistaPulseTimer = 2.0;
 
     this.holes = [];
     this.enemies = [];
@@ -1026,6 +1310,21 @@ export class GameController implements IGameController {
     this.setComboAudioIntensity(0, false);
     this.previewThemeId = null;
     this.previewActIndex = null;
+    this.isZenMode = false;
+    this.relicPreviewBoss = null;
+    this.bubbles = [];
+    this.trappedEnemyIdsSet.clear();
+    this.dragTrail = [];
+    this.pendingBubbleChains = [];
+    this.bubbleChainArcs = [];
+    this.silkFilaments = [];
+    this.silkFilamentOwners.clear();
+    this.solarBeams = [];
+    this.rivalStylus = null;
+    this.broodEggs = [];
+    this.thermalRing = null;
+    this.liveStarsEarned = 0;
+    this.newlyUnlockedRelicBoss = null;
     this.boss = null;
     this.bossPhaseBanner = '';
     this.bossPhaseBannerTimer = 0;
@@ -1068,6 +1367,7 @@ export class GameController implements IGameController {
   previewAct(actIndex: number): void {
     const clamped = clamp(Math.round(actIndex), 1, 5);
     this.previewActIndex = clamped;
+    this.vistaPulseTimer = 2.0;
     this.setActAmbienceAudio(clamped);
     const maybePreview = this.renderer as unknown as { previewAct?: (n: number) => void };
     maybePreview.previewAct?.(clamped);
@@ -1078,6 +1378,247 @@ export class GameController implements IGameController {
     return checkChamberUnlocked(this.save, chamber);
   }
 
+  /**
+   * ZEN OPTICAL SANDBOX: Meditative zero-enemy, zero-timer 3D bubble-sculpting & live 5-World audio toy!
+   */
+  startZen(actIndex = 1): void {
+    this.audio.unlock();
+    this.audio.playSfx('sfx_ui_blade');
+    this.isZenMode = true;
+    this.zenActIndex = clamp(Math.round(actIndex), 1, 5);
+    this.relicPreviewBoss = null;
+    this.previewActIndex = null;
+    this.mode = 'campaign';
+    this.activeReagents = [];
+    this.activeDailyTwist = '';
+    this.bossPhaseBanner = '';
+    this.bossPhaseBannerTimer = 0;
+
+    const zenChamber = this.buildZenChamber(this.zenActIndex);
+    this.chamber = zenChamber;
+    this.act = getActById(zenChamber.actId);
+    this.stats = compileReagentStats([]);
+
+    this.holes = [];
+    this.enemies = [];
+    this.dews = [];
+    this.stitches = [];
+    this.stitchMeta.clear();
+    this.pulses = [];
+    this.callouts = [];
+    this.bubbles = [];
+    this.trappedEnemyIdsSet.clear();
+    this.dragTrail = [];
+    this.pendingBubbleChains = [];
+    this.bubbleChainArcs = [];
+    this.silkFilaments = [];
+    this.silkFilamentOwners.clear();
+    this.solarBeams = [];
+    this.rivalStylus = null;
+    this.vistaPulseTimer = 2.0;
+    this.zenAmbientTimer = 1.9;
+    this.zenAmbientBeatCount = 0;
+    this.delayedWaves = [];
+    this.microPearls = [];
+    this.boss = null;
+    this.resonance = 0;
+    this.overdriveActive = false;
+    this.overdriveTimer = 0;
+    this.rimDanger = 0;
+    this.rimIntegrity = 1;
+    this.pearls = this.stats.maxPearls;
+    this.onboarding = {
+      active: false,
+      step: 4,
+      stepProgress: 1,
+      promptTitle: '',
+      promptHint: '',
+    };
+
+    this.fluid.reset(zenChamber);
+    this.renderer.applyTheme(THEMES[this.save.activeTheme]);
+    this.renderer.setChamberGeometry(zenChamber);
+    this.audio.setTension(0);
+    this.setComboAudioIntensity(0, false);
+    this.audio.playMusic(this.act.bgmId);
+    this.setActAmbienceAudio(this.zenActIndex);
+    this.phase = 'playing';
+
+    this.fluid.applyPearlWave(0, 0, 0.45, 0.65);
+    this.spawnPulse(0, 0, 0.52, '#ffe699', 0.65);
+    this.playTitleArpeggioAudio(0, 0);
+    this.notifyUI();
+  }
+
+  private buildZenChamber(actIndex: number): ChamberDef {
+    const idx = clamp(Math.round(actIndex), 1, 5) - 1;
+    const act = ACTS[idx] ?? ACTS[0];
+    const worldNames = [
+      'Solar Conservatory',
+      'Monsoon Observatory',
+      'Borealis Sanctuary',
+      'Vermilion Mirage',
+      'Solar Eclipse',
+    ];
+    return {
+      id: `c${idx + 1}_1` as ChamberId,
+      actId: act.id,
+      index: idx * 5 + 1,
+      chamberInAct: 1,
+      name: `Zen · ${worldNames[idx]}`,
+      subtitle: 'Draw loops to sculpt floating prism bubbles. Tap to chime.',
+      frameShape: 'circle',
+      durationSec: 9999,
+      gravitySlope: { x: 0, y: 0 },
+      catenoidCurvature: idx === 3 ? 0.16 : 0,
+      features: [],
+      enemyMix: [],
+      spawnIntervalSec: 99,
+      maxEnemies: 0,
+      parScore: 0,
+      parChain: 1,
+      essenceReward: 0,
+    };
+  }
+
+  setZenAct(actIndex: number): void {
+    const clamped = clamp(Math.round(actIndex), 1, 5);
+    this.zenActIndex = clamped;
+    if (!this.isZenMode) {
+      this.startZen(clamped);
+      return;
+    }
+    const zenChamber = this.buildZenChamber(clamped);
+    this.chamber = zenChamber;
+    this.act = getActById(zenChamber.actId);
+    this.renderer.setChamberGeometry(zenChamber);
+    this.vistaPulseTimer = 2.0;
+    const maybePreview = this.renderer as unknown as { previewAct?: (n: number) => void };
+    maybePreview.previewAct?.(clamped);
+    this.audio.playMusic(this.act.bgmId);
+    this.setActAmbienceAudio(clamped);
+    this.fluid.applyPearlWave(0, 0, 0.48, 0.62);
+    this.spawnPulse(0, 0, 0.56, this.act.accentHex, 0.72);
+    this.playTitleArpeggioAudio(0, 0);
+    this.haptic(8);
+    this.notifyUI();
+  }
+
+  clearZen(): void {
+    if (!this.isZenMode) return;
+    for (const b of this.bubbles) {
+      this.spawnPulse(b.x, b.y, b.radius + 0.18, '#ffe699', 0.55);
+      this.renderer.spawnBurstParticles(b.x, b.y, '#ffd86b', 10);
+    }
+    this.bubbles = [];
+    this.trappedEnemyIdsSet.clear();
+    this.dragTrail = [];
+    this.holes = [];
+    this.stitches = [];
+    this.stitchMeta.clear();
+    this.fluid.reset(this.chamber);
+    this.playTitleArpeggioAudio(0.2, 0.1);
+    this.haptic(8);
+    this.notifyUI();
+  }
+
+  setZenAmbient(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.zenAmbient === next) return;
+    this.zenAmbient = next;
+    this.zenAmbientTimer = 0.65;
+    this.audio.playSfx('sfx_ui_blade', this.zenAmbient ? 1.14 : 0.94, 0.72);
+    this.notifyUI();
+  }
+
+  isZenAmbient(): boolean {
+    return this.zenAmbient;
+  }
+
+  /**
+   * ZEN & RELIC POSTCARD SNAP: Captures a clean, HUD-free WebGL PNG postcard via NewtonRenderer (zero Canvas2D)!
+   */
+  snapPostcard(): string | null {
+    this.playShutterAudio();
+    this.haptic(8);
+    const maybeCapture = this.renderer as unknown as { captureCleanPostcard?: () => string };
+    const dataUrl = maybeCapture.captureCleanPostcard?.() ?? null;
+    if (dataUrl && typeof document !== 'undefined') {
+      try {
+        const link = document.createElement('a');
+        const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+        link.href = dataUrl;
+        link.download = `newton-black-${stamp}.png`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } catch {
+        // Ignore restricted download environments
+      }
+    }
+    return dataUrl;
+  }
+
+  /**
+   * 3D BOSS RELIC GALLERY: Inspect interactive 360-spinnable 3D Boss sculptures in Atelier museum spotlight!
+   */
+  openRelics(bossIdx = 0): void {
+    this.openAtelier();
+    this.relicPreviewBoss = clamp(Math.round(bossIdx), 0, 4);
+    this.relicOrbit = { yaw: 0.35, pitch: 0.12 };
+    this.notifyUI();
+  }
+
+  setRelicPreview(bossIdx: number | null): void {
+    const next = bossIdx === null ? null : clamp(Math.round(bossIdx), 0, 4);
+    if (this.relicPreviewBoss === next) return;
+    this.relicPreviewBoss = next;
+    this.relicOrbit = { yaw: 0.35, pitch: 0.12 };
+    this.audio.playSfx('sfx_ui_blade', next === null ? 0.96 : 1.04 + next * 0.04, 0.72);
+    this.notifyUI();
+  }
+
+  orbitRelic(dx: number, dy: number): void {
+    this.relicOrbit.yaw += dx * 0.012;
+    this.relicOrbit.pitch = clamp(this.relicOrbit.pitch + dy * 0.009, -0.78, 0.78);
+  }
+
+  /**
+   * REAL-PHONE GYROSCOPE TILT: Spring-damped DeviceOrientationEvent driving live 3D vessel gimbal & parallax!
+   */
+  setGyroEnabled(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.gyroEnabled === next) return;
+    this.gyroEnabled = next;
+    persistGyroEnabled(this.gyroEnabled);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('deviceorientation', this.boundOnDeviceOrientation);
+      if (this.gyroEnabled) {
+        window.addEventListener('deviceorientation', this.boundOnDeviceOrientation);
+      } else {
+        this.gyroTarget.x = 0;
+        this.gyroTarget.y = 0;
+      }
+    }
+    this.notifyUI();
+  }
+
+  getGyroEnabled(): boolean {
+    return this.gyroEnabled;
+  }
+
+  isGyroEnabled(): boolean {
+    return this.gyroEnabled;
+  }
+
+  private handleDeviceOrientation(e: DeviceOrientationEvent): void {
+    if (!this.gyroEnabled) return;
+    const gamma = typeof e.gamma === 'number' && Number.isFinite(e.gamma) ? e.gamma : 0;
+    const beta = typeof e.beta === 'number' && Number.isFinite(e.beta) ? e.beta : 45;
+    this.gyroTarget.x = clamp(gamma / 36, -1, 1) * 0.22;
+    this.gyroTarget.y = clamp((beta - 45) / 36, -1, 1) * 0.22;
+  }
+
   openAtelier(): void {
     this.audio.unlock();
     this.audio.playSfx('sfx_ui_blade');
@@ -1085,6 +1626,11 @@ export class GameController implements IGameController {
     this.audio.setTension(0);
     this.previousMenuPhase = this.phase === 'title' || this.phase === 'atlas' ? this.phase : 'title';
     this.previewActIndex = null;
+    this.isZenMode = false;
+    this.relicPreviewBoss = null;
+    this.bubbles = [];
+    this.trappedEnemyIdsSet.clear();
+    this.dragTrail = [];
     this.boss = null;
     this.holes = [];
     this.enemies = [];
@@ -1125,6 +1671,7 @@ export class GameController implements IGameController {
 
   closeOverlay(): void {
     this.audio.playSfx('sfx_ui_blade');
+    this.relicPreviewBoss = null;
     if (this.previewThemeId) {
       this.previewThemeId = null;
       this.renderer.applyTheme(THEMES[this.save.activeTheme]);
@@ -1367,12 +1914,21 @@ export class GameController implements IGameController {
     if (!pos) return;
 
     if (this.phase === 'title' || this.phase === 'atelier') {
-      // Live touchable Start Screen glass-harp toy: golden-prismatic ripple + 3-note crystal arpeggio!
       this.pointerDown = true;
       this.activePointerId = e.pointerId;
       this.pointerPos = { ...pos };
       this.pointerVel = { x: 0, y: 0 };
+      this.lastScreenX = e.clientX;
+      this.lastScreenY = e.clientY;
       this.titleChimeDist = 0;
+      if (this.phase === 'atelier' && this.relicPreviewBoss !== null) {
+        return;
+      }
+      // Strictly gate Start/Atelier liquid ripples & crystal shards to inside the circular vessel rim!
+      if (Math.hypot(pos.x, pos.y) > 0.92) {
+        return;
+      }
+      // Live touchable Start Screen glass-harp toy: golden-prismatic ripple + 3-note crystal arpeggio!
       const prismPalette = ['#ffd86b', '#7df9ff', '#ff9fe5', '#fff0b3'];
       const color = prismPalette[Math.floor(((Math.atan2(pos.y, pos.x) + Math.PI) / (Math.PI * 2)) * prismPalette.length) % prismPalette.length];
       this.fluid.applyPearlWave(pos.x, pos.y, 0.38, 0.92);
@@ -1394,10 +1950,15 @@ export class GameController implements IGameController {
     this.pointerDownPos = { ...pos };
     this.pointerPos = { ...pos };
     this.pointerVel = { x: 0, y: 0 };
+    this.lastScreenX = e.clientX;
+    this.lastScreenY = e.clientY;
     this.pointerTravel = 0;
     this.dragCarveDist = 0;
     this.dragDidStitch = false;
     this.dragDidCarve = false;
+    this.dragTrail = [{ x: pos.x, y: pos.y }];
+    this.lassoShimmerStep = 0;
+    this.lassoShimmerDist = 0;
   }
 
   private handlePointerMove(e: PointerEvent): void {
@@ -1422,6 +1983,19 @@ export class GameController implements IGameController {
     this.pointerTravel += dist;
 
     if (this.phase === 'title' || this.phase === 'atelier') {
+      if (this.phase === 'atelier' && this.relicPreviewBoss !== null) {
+        const sdx = e.clientX - this.lastScreenX;
+        const sdy = e.clientY - this.lastScreenY;
+        this.lastScreenX = e.clientX;
+        this.lastScreenY = e.clientY;
+        this.orbitRelic(sdx, sdy);
+        return;
+      }
+      // Strictly gate Start/Atelier film ripples & shards to inside the vessel rim (zero floating sky ripples!)
+      if (Math.hypot(pos.x, pos.y) > 0.92) {
+        this.audio.setDragHum(false, 0, 350);
+        return;
+      }
       // Live golden-prismatic waves + silky pentatonic crystal-harp glissando on the sunlit Start Screen dome!
       this.fluid.applyStylusStroke(pos.x, pos.y, dx, dy, 1.4, 0.2);
       this.titleChimeDist += dist;
@@ -1439,10 +2013,57 @@ export class GameController implements IGameController {
     if (this.phase !== 'playing') return;
     e.preventDefault();
 
-    // 1. Check ONE-THUMB SLASH-TO-STITCH + Act 2 Monsoon Thunder Rings + Act 3 Cryo-Frozen Shatters!
+    // Record drag polyline for 3D BUBBLE-LASSO loop detection & rising harmonic loop-trace shimmer!
+    const lastTrail = this.dragTrail[this.dragTrail.length - 1];
+    if (!lastTrail || Math.hypot(pos.x - lastTrail.x, pos.y - lastTrail.y) >= 0.04) {
+      this.dragTrail.push({ x: pos.x, y: pos.y });
+      if (this.dragTrail.length > 42) this.dragTrail.shift();
+    }
+    if (!this.onboarding.active && isCurvingTowardClosure(this.dragTrail)) {
+      this.lassoShimmerDist += dist;
+      if (this.lassoShimmerDist >= 0.11) {
+        this.lassoShimmerDist = 0;
+        this.playLassoShimmerAudio(clamp(this.lassoShimmerStep / 7, 0, 1), pos.x);
+        this.lassoShimmerStep = Math.min(7, this.lassoShimmerStep + 1);
+      }
+    }
+
+    // ZEN OPTICAL SANDBOX: Silky fluid waves + glass-harp chimes + unlimited 3D Soap Bubble sculpting!
+    if (this.isZenMode) {
+      if (Math.hypot(pos.x, pos.y) > 0.94) {
+        this.audio.setDragHum(false, 0, 350);
+        return;
+      }
+      this.fluid.applyStylusStroke(pos.x, pos.y, dx, dy, 1.35, 0.14);
+      this.titleChimeDist += dist;
+      if (this.titleChimeDist >= 0.14) {
+        this.titleChimeDist = 0;
+        this.playTitleChimeAudio(pos.x, pos.y, clamp(0.48 + dist * 5, 0.48, 0.85));
+        this.spawnPulse(pos.x, pos.y, 0.22, this.act.accentHex, 0.48);
+      }
+      if (dist > 0.015 && instantSpeed > 1.35) {
+        this.trySlashBubbles(prev, pos);
+      }
+      this.tryCloseBubbleLasso();
+      const zenNm = this.fluid.sampleThicknessNm(pos.x, pos.y);
+      this.audio.setDragHum(true, clamp(dist * 16, 0.12, 0.65), zenNm);
+      return;
+    }
+
+    // 1. Check ONE-THUMB SLASH-TO-STITCH + Hovering Bubble AIR SUTURE + Act 2/3 Slash Interactions!
     if (dist > 0.01) {
       this.trySlashStitch(prev, pos, dist);
       this.trySlashActInteractions(prev, pos);
+      if (instantSpeed > 1.35 || this.dragDidStitch) {
+        this.trySlashBubbles(prev, pos);
+      }
+    }
+
+    // Check 3D BUBBLE-LASSO closure when curving a loop around >= 1 enemy!
+    if (!this.onboarding.active && !this.dragDidStitch && this.tryCloseBubbleLasso()) {
+      const localNmLoop = this.fluid.sampleThicknessNm(pos.x, pos.y);
+      this.audio.setDragHum(true, clamp(dist * 18, 0.14, 0.85), localNmLoop);
+      return;
     }
 
     // Gesture clarity: fast flicks (SLASH) or strokes that just stitched NEVER drain film or spawn holes!
@@ -1578,6 +2199,7 @@ export class GameController implements IGameController {
     if (!this.pointerDown || e.pointerId !== this.activePointerId) return;
     this.pointerDown = false;
     this.activePointerId = null;
+    this.dragTrail = [];
     this.audio.setDragHum(false, 0, 350);
 
     if (this.phase !== 'playing') return;
@@ -1585,8 +2207,24 @@ export class GameController implements IGameController {
     const elapsedMs = performance.now() - this.pointerDownTime;
     const tapTravelMax = this.onboarding.active && this.onboarding.step === 3 ? 0.14 : 0.115;
     const tapTimeMax = this.onboarding.active && this.onboarding.step === 3 ? 340 : 290;
-    // SHORT TAP -> Detonate Rainbow Marangoni Shockwave Pearl!
+    // SHORT TAP: Check hovering 3D Soap Bubble Cage FIRST (before Pearl tap!)
     if (elapsedMs < tapTimeMax && this.pointerTravel < tapTravelMax && !this.dragDidStitch) {
+      if (this.tryTapBubble(this.pointerDownPos.x, this.pointerDownPos.y)) {
+        return;
+      }
+      if (this.isZenMode) {
+        if (Math.hypot(this.pointerDownPos.x, this.pointerDownPos.y) > 0.94) {
+          return;
+        }
+        // Meditative unlimited rainbow wave + Act-quantized glass-harp arpeggio in Zen Mode!
+        this.fluid.applyPearlWave(this.pointerDownPos.x, this.pointerDownPos.y, 0.48, 0.92);
+        this.spawnPulse(this.pointerDownPos.x, this.pointerDownPos.y, 0.56, this.act.accentHex, 0.85);
+        this.spawnPulse(this.pointerDownPos.x, this.pointerDownPos.y, 0.3, '#fff4cc', 0.65);
+        this.renderer.spawnBurstParticles(this.pointerDownPos.x, this.pointerDownPos.y, '#ffd86b', 16);
+        this.playTitleArpeggioAudio(this.pointerDownPos.x, this.pointerDownPos.y);
+        this.haptic(8);
+        return;
+      }
       if (this.onboarding.active && this.onboarding.step === 0) {
         this.spawnCallout(0, 0.16, 'DRAG TO CARVE!', '#ffe184', 1.02);
         this.onboardingPulseTimer = 0.05;
@@ -1606,6 +2244,354 @@ export class GameController implements IGameController {
     } else if (this.onboarding.active && this.onboarding.step === 3 && this.pointerTravel >= tapTravelMax) {
       this.spawnCallout(0, 0.16, 'TAP ONCE!', '#ff8fe8', 1.04);
       this.onboardingPulseTimer = 0.05;
+    }
+  }
+
+  // ---------- 3D FLOATING SOAP BUBBLE-LASSO (CAGE & POP + AIR SUTURE) ----------
+
+  private tryCloseBubbleLasso(): boolean {
+    const maxBubbles = this.isZenMode ? 6 : 4;
+    if (this.bubbles.length >= maxBubbles) return false;
+    const loop = detectClosedLassoLoop(this.dragTrail, 0.28, 0.045);
+    if (!loop) return false;
+
+    const trappedIds: number[] = [];
+    let crushedAnyEgg = false;
+    if (!this.isZenMode) {
+      // Allow Bubble-Lassoing Boss 1's glowing Amber Egg Sacs for BROOD CRUSH!
+      for (let ei = this.broodEggs.length - 1; ei >= 0; ei--) {
+        const egg = this.broodEggs[ei];
+        const inPoly = pointInPolygon(egg.x, egg.y, loop.polygon);
+        const nearCenter = Math.hypot(egg.x - loop.cx, egg.y - loop.cy) <= loop.radius + 0.08;
+        if (inPoly || nearCenter) {
+          this.crushBroodEgg(ei);
+          crushedAnyEgg = true;
+        }
+      }
+
+      for (const e of this.enemies) {
+        if (this.trappedEnemyIdsSet.has(e.id)) continue;
+        const inPoly = pointInPolygon(e.x, e.y, loop.polygon);
+        const nearCenter = Math.hypot(e.x - loop.cx, e.y - loop.cy) <= loop.radius + e.radius * 0.65;
+        if (inPoly || nearCenter) {
+          trappedIds.push(e.id);
+        }
+      }
+      if (trappedIds.length === 0) {
+        if (crushedAnyEgg) {
+          this.dragTrail = [];
+          this.dragDidCarve = true;
+          this.dragDidStitch = true;
+          return true;
+        }
+        return false;
+      }
+    }
+
+    return this.spawnBubbleCage(loop.cx, loop.cy, loop.radius, trappedIds) !== null;
+  }
+
+  private spawnBubbleCage(
+    x: number,
+    y: number,
+    radius: number,
+    trappedEnemyIds: number[]
+  ): SoapBubbleCage | null {
+    const cx = clamp(x, -0.72, 0.72);
+    const cy = clamp(y, -0.72, 0.72);
+    const r = clamp(radius, 0.14, 0.38);
+
+    for (const eid of trappedEnemyIds) {
+      this.trappedEnemyIdsSet.add(eid);
+    }
+
+    const bubble: SoapBubbleCage = {
+      id: this.nextEntityId++,
+      x: cx,
+      y: cy,
+      altitude: 0.04,
+      radius: r,
+      age: 0,
+      maxLife: this.isZenMode ? 16.0 : 5.4,
+      trappedEnemyIds: [...trappedEnemyIds],
+      hue: ((this.act.number - 1) * 0.19 + this.bubbles.length * 0.17) % 1,
+      popping: false,
+    };
+
+    this.bubbles.push(bubble);
+    this.dragTrail = [];
+    this.dragDidCarve = true;
+    this.dragDidStitch = true;
+
+    this.fluid.applyWaveRipple(cx, cy, r + 0.14, 1.55);
+    this.fluid.applyHealPatch(cx, cy, r + 0.12, 115);
+    const maybeFluidLift = this.renderer as unknown as {
+      injectBubbleLift?: (bx: number, by: number, br: number) => void;
+    };
+    maybeFluidLift.injectBubbleLift?.(cx, cy, r);
+
+    this.spawnPulse(cx, cy, r + 0.22, '#7df9ff', 0.92);
+    this.renderer.spawnBurstParticles(cx, cy, '#a8e8ff', 16);
+    this.playBubbleInflateAudio(r, cx);
+    this.haptic(12);
+
+    if (!this.isZenMode && trappedEnemyIds.length > 0) {
+      this.spawnCallout(cx, cy + 0.12, `CAGED ×${trappedEnemyIds.length}!`, '#7df9ff', 1.06);
+    }
+    this.hudDirty = true;
+    return bubble;
+  }
+
+  private tryTapBubble(x: number, y: number): boolean {
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < this.bubbles.length; i++) {
+      const b = this.bubbles[i];
+      if (!b || b.popping) continue;
+      const d = Math.hypot(b.x - x, b.y - y);
+      if (d <= b.radius + 0.18 && d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) return false;
+    this.popBubble(bestIdx, 'tap');
+    return true;
+  }
+
+  private trySlashBubbles(prev: Vec2, curr: Vec2): boolean {
+    let slashed = false;
+    for (let i = this.bubbles.length - 1; i >= 0; i--) {
+      const b = this.bubbles[i];
+      if (!b || b.popping || b.age < 0.22 || b.altitude < 0.22) continue;
+      const d = distSegmentToPoint(prev.x, prev.y, curr.x, curr.y, b.x, b.y);
+      if (d <= b.radius + 0.09) {
+        this.dragDidStitch = true;
+        this.popBubble(i, 'slash', Math.atan2(curr.y - prev.y, curr.x - prev.x));
+        slashed = true;
+      }
+    }
+    return slashed;
+  }
+
+  private popBubble(
+    index: number,
+    trigger: 'tap' | 'slash' | 'expire',
+    slashAngle = 0.4,
+    chainStep = 0,
+    accumulatedTrapped = 0
+  ): void {
+    const b = this.bubbles[index];
+    if (!b) return;
+    b.popping = true;
+    this.bubbles.splice(index, 1);
+
+    const trapped = b.trappedEnemyIds;
+    for (const eid of trapped) {
+      this.trappedEnemyIdsSet.delete(eid);
+    }
+
+    // BUBBLE-TO-BUBBLE DOMINO CHAIN CASCADE (`CHAIN CAGE ×N!`): Queue neighboring bubbles every 0.12s!
+    if (trigger !== 'expire') {
+      const neighbors = findChainBubbleNeighbors(b, this.bubbles, 0.72);
+      const runningTotal = accumulatedTrapped + Math.max(1, trapped.length);
+      for (let k = 0; k < neighbors.length; k++) {
+        const nb = neighbors[k];
+        if (this.pendingBubbleChains.some((ev) => ev.bubbleId === nb.id)) continue;
+        this.pendingBubbleChains.push({
+          bubbleId: nb.id,
+          timer: (k + 1) * 0.12,
+          originX: b.x,
+          originY: b.y,
+          originZ: b.altitude,
+          step: chainStep + k + 1,
+          trappedTotal: runningTotal,
+          trigger,
+        });
+      }
+    }
+
+    if (this.isZenMode || trigger === 'expire') {
+      this.fluid.applyPearlWave(b.x, b.y, b.radius + 0.28, 0.65);
+      this.spawnPulse(b.x, b.y, b.radius + 0.34, '#7df9ff', 0.78);
+      this.spawnPulse(b.x, b.y, b.radius + 0.16, '#ffd86b', 0.65);
+      this.renderer.spawnBurstParticles(b.x, b.y, '#7df9ff', 18);
+      this.renderer.spawnBurstParticles(b.x, b.y, '#ffd86b', 14);
+      if (trigger !== 'expire') {
+        if (chainStep > 0) this.playBubbleChainAudio(chainStep, 2, b.x);
+        else if (trigger === 'slash') this.playAirSutureAudio(b.x);
+        else this.playBubblePopAudio(2, b.x);
+        this.haptic(chainStep > 0 || trigger === 'slash' ? 18 : 12);
+      } else {
+        this.playTitleChimeAudio(b.x, b.y, 0.65);
+      }
+      this.hudDirty = true;
+      return;
+    }
+
+    // Combat Implosion! Shred all trapped enemies inside the floating 3D Bubble Cage!
+    let count = 0;
+    let mimicBonusCount = 0;
+    for (const eid of trapped) {
+      const idx = this.enemies.findIndex((e) => e.id === eid);
+      if (idx >= 0) {
+        const enemy = this.enemies[idx];
+        this.enemies.splice(idx, 1);
+        this.enemyTelegraphed.delete(enemy.id);
+        this.frozenEnemies.delete(enemy.id);
+        this.shredsTotal += 1;
+        count += 1;
+        if (enemy.ecologyRole === 'mimic') {
+          mimicBonusCount += 1;
+          this.spawnDewAt(enemy.x + 0.08, enemy.y - 0.06);
+          this.spawnDewAt(enemy.x - 0.08, enemy.y + 0.06);
+        }
+      }
+    }
+    if (mimicBonusCount > 0) {
+      this.earnedEssences += 45 * mimicBonusCount;
+      this.score += Math.round(450 * mimicBonusCount * this.stats.shredScoreMultiplier);
+    }
+    const effectiveN = Math.max(1, count);
+    const totalChainCaged = accumulatedTrapped + effectiveN;
+
+    // On chained domino pops, also auto-weld any nearby tears within 0.42!
+    if (chainStep > 0) {
+      for (let hi = this.holes.length - 1; hi >= 0; hi--) {
+        const hh = this.holes[hi];
+        if (hh && Math.hypot(hh.x - b.x, hh.y - b.y) <= 0.42 + b.radius) {
+          this.fluid.applyHealPatch(hh.x, hh.y, hh.radius + 0.2, this.stats.stitchHealAmount);
+          this.holes.splice(hi, 1);
+          this.stitchesTotal += 1;
+        }
+      }
+    }
+
+    // Escalate Chain cleanly & grant massive PRISM CAGE / CHAIN CAGE / AIR SUTURE bonus + Zone charge!
+    this.shredStreak += effectiveN;
+    const nextTier =
+      this.shredStreak >= 9 ? 5 : this.shredStreak >= 6 ? 4 : this.shredStreak >= 4 ? 3 : this.shredStreak >= 2 ? 2 : 1;
+    this.chain = Math.max(this.chain, nextTier);
+    this.bestChainInRun = Math.max(this.bestChainInRun, this.chain);
+    this.chainDecayTimer = 2.8;
+    this.chainBloom = Math.min(1.0, 0.68 + effectiveN * 0.12 + chainStep * 0.1);
+
+    const baseCoef = chainStep > 0 ? 620 * (chainStep + 1) : trigger === 'tap' ? 520 : 440;
+    const overdriveMult = this.overdriveActive ? 1.5 : 1.0;
+    const pts = Math.round(baseCoef * effectiveN * effectiveN * this.stats.shredScoreMultiplier * overdriveMult);
+    this.score += pts;
+    this.pearlCharge = Math.min(1, this.pearlCharge + 0.35 * effectiveN);
+    this.checkPearlRefill();
+    this.addResonance(chainStep > 0 ? 0.32 : trigger === 'tap' ? 0.36 : 0.3);
+
+    // 52ms slow-mo hitstop + rainbow shard fountain + crystal-harp chord!
+    this.hitstopTimer = Math.max(this.hitstopTimer, trigger === 'tap' ? 0.052 : 0.044);
+    this.hitstopFlash = 1.0;
+    this.cameraPunch = Math.max(this.cameraPunch, trigger === 'tap' ? 0.92 : 0.84);
+    this.shakeAmount = Math.min(1.0, this.shakeAmount + 0.62);
+    this.fluid.applyPearlWave(b.x, b.y, b.radius + 0.38, 1.25);
+    this.spawnPulse(b.x, b.y, b.radius + 0.44, '#ffd86b', 1.32);
+    this.spawnPulse(b.x, b.y, b.radius + 0.28, '#7df9ff', 1.15);
+    this.renderer.spawnBurstParticles(b.x, b.y, '#ffd86b', 20);
+    this.renderer.spawnBurstParticles(b.x, b.y, '#7df9ff', 18);
+    this.renderer.spawnBurstParticles(b.x, b.y, '#ff8fe8', 14);
+
+    if (chainStep > 0) {
+      this.playBubbleChainAudio(chainStep, totalChainCaged, b.x);
+      this.haptic(24);
+      this.spawnCallout(b.x, b.y + 0.16, `CHAIN CAGE ×${totalChainCaged}! +${pts}`, '#ff8fe8', 1.22);
+    } else if (trigger === 'slash') {
+      const span = Math.max(0.22, b.radius * 1.45);
+      const stId = this.nextEntityId++;
+      this.stitches.push({
+        id: stId,
+        x1: b.x - Math.cos(slashAngle) * span,
+        y1: b.y - Math.sin(slashAngle) * span,
+        x2: b.x + Math.cos(slashAngle) * span,
+        y2: b.y + Math.sin(slashAngle) * span,
+        life: 0.52,
+        maxLife: 0.52,
+        isTesla: false,
+      });
+      this.stitchMeta.set(stId, {
+        cx: b.x,
+        cy: b.y,
+        angle: slashAngle,
+        baseSpan: span,
+        isGuide: false,
+      });
+      this.playAirSutureAudio(b.x);
+      this.haptic(18);
+      this.spawnCallout(b.x, b.y + 0.14, `AIR SUTURE! +${pts}`, '#7df9ff', 1.18);
+    } else {
+      this.playBubblePopAudio(effectiveN, b.x);
+      this.haptic(24);
+      this.spawnCallout(b.x, b.y + 0.14, `PRISM CAGE ×${effectiveN}! +${pts}`, '#ffd86b', 1.2);
+    }
+    this.hudDirty = true;
+  }
+
+  private updateBubbles(dt: number): void {
+    // Tick airborne prismatic Bubble-to-Bubble chain arcs
+    for (let ai = this.bubbleChainArcs.length - 1; ai >= 0; ai--) {
+      const arc = this.bubbleChainArcs[ai];
+      arc.life -= dt;
+      if (arc.life <= 0) this.bubbleChainArcs.splice(ai, 1);
+    }
+
+    // Fire sequential 0.12s Domino Chain Cascade pops!
+    for (let pi = this.pendingBubbleChains.length - 1; pi >= 0; pi--) {
+      const ev = this.pendingBubbleChains[pi];
+      ev.timer -= dt;
+      if (ev.timer <= 0) {
+        this.pendingBubbleChains.splice(pi, 1);
+        const targetIdx = this.bubbles.findIndex((b) => b.id === ev.bubbleId && !b.popping);
+        if (targetIdx >= 0) {
+          const target = this.bubbles[targetIdx];
+          this.bubbleChainArcs.push({
+            x1: ev.originX,
+            y1: ev.originY,
+            z1: ev.originZ,
+            x2: target.x,
+            y2: target.y,
+            z2: target.altitude,
+            life: 0.48,
+            maxLife: 0.48,
+          });
+          this.popBubble(targetIdx, ev.trigger, 0.4, ev.step, ev.trappedTotal);
+        }
+      }
+    }
+
+    for (let i = this.bubbles.length - 1; i >= 0; i--) {
+      const b = this.bubbles[i];
+      if (!b) continue;
+      b.age += dt;
+      // Buoyant lift from liquid surface (0.0 -> 0.85m) with gentle hover bob
+      const targetAlt = 0.85 + Math.sin(this.simTime * 2.6 + b.id * 1.7) * 0.04;
+      b.altitude += (targetAlt - b.altitude) * Math.min(1, dt * 3.8);
+      b.x *= 1 - dt * 0.05;
+      b.y *= 1 - dt * 0.05;
+
+      // Keep trapped enemies suspended safely inside the hovering 3D bubble sphere!
+      const n = b.trappedEnemyIds.length;
+      for (let k = 0; k < n; k++) {
+        const eid = b.trappedEnemyIds[k];
+        const enemy = this.enemies.find((e) => e.id === eid);
+        if (!enemy) continue;
+        const orbAng = this.simTime * 2.4 + (k / Math.max(1, n)) * Math.PI * 2;
+        const orbR = n > 1 ? b.radius * 0.34 : 0;
+        enemy.x = b.x + Math.cos(orbAng) * orbR;
+        enemy.y = b.y + Math.sin(orbAng) * orbR;
+        enemy.vx = 0;
+        enemy.vy = 0;
+        enemy.stunTimer = 0.5;
+        enemy.phase += dt * 4.5;
+      }
+
+      if (b.age >= b.maxLife) {
+        this.popBubble(i, 'expire');
+      }
     }
   }
 
@@ -2112,8 +3098,19 @@ export class GameController implements IGameController {
       }
     }
 
-    // Boss interactions: COUNTER-SLICE telegraph interrupt + crack Helios aperture / compress Lung dome!
+    // Boss interactions: COUNTER-SLICE telegraph interrupt, Helios SOLAR DEFLECT, Lung dome compression!
     if (this.boss) {
+      // Check Boss 2 Helios Solar Beam reflection via Pearl shockwave!
+      if (this.boss.def.id === 'boss_helios' && this.solarBeams.length > 0 && this.solarDeflectCooldown <= 0) {
+        for (const beam of this.solarBeams) {
+          const ex = Math.cos(beam.angle) * 0.92;
+          const ey = Math.sin(beam.angle) * 0.92;
+          if (distSegmentToPoint(this.boss.x, this.boss.y, ex, ey, x, y) <= radius + 0.08) {
+            this.triggerSolarDeflect(x, y);
+            break;
+          }
+        }
+      }
       const bd = Math.hypot(this.boss.x - x, this.boss.y - y);
       if (bd < radius + 0.22) {
         if (this.bossTelegraphed) {
@@ -2181,8 +3178,17 @@ export class GameController implements IGameController {
     const dt = clamp(rawDt, 0.001, 0.05);
     this.renderer.getQualityGovernor().recordFrame(dtMs);
 
+    // Smooth spring-damped real-phone Gyroscope Tilt & World Arrival Vista Bloom timer
+    const gLerp = Math.min(1, dt * 6.0);
+    this.gyroTilt.x += ((this.gyroEnabled ? this.gyroTarget.x : 0) - this.gyroTilt.x) * gLerp;
+    this.gyroTilt.y += ((this.gyroEnabled ? this.gyroTarget.y : 0) - this.gyroTilt.y) * gLerp;
+    this.vistaPulseTimer = Math.max(0, this.vistaPulseTimer - dt);
+
     if (this.phase === 'title' || this.phase === 'atlas' || this.phase === 'atelier' || this.phase === 'codex' || this.phase === 'settings') {
       this.simTime += dt;
+      if (this.phase === 'atelier' && this.relicPreviewBoss !== null && !this.pointerDown) {
+        this.relicOrbit.yaw += dt * 0.42;
+      }
       // Smooth live 3D parallax sway on the Start Screen sunlit conservatory dome!
       const titlePx = this.pointerDown ? this.pointerPos.x : Math.sin(this.simTime * 0.45) * 0.18;
       const titlePy = this.pointerDown ? this.pointerPos.y : Math.cos(this.simTime * 0.35) * 0.12;
@@ -2242,6 +3248,48 @@ export class GameController implements IGameController {
       return;
     }
 
+    // ZEN OPTICAL SANDBOX: Meditative fluid + floating iridescent bubbles + live audio FFT (zero enemies/timer!)
+    if (this.isZenMode) {
+      this.simTime += dt;
+      const zPx = this.pointerDown ? this.pointerPos.x : Math.sin(this.simTime * 0.4) * 0.16;
+      const zPy = this.pointerDown ? this.pointerPos.y : Math.cos(this.simTime * 0.32) * 0.12;
+      const zLerp = Math.min(1, dt * 4.2);
+      this.parallaxFocus.x += (zPx - this.parallaxFocus.x) * zLerp;
+      this.parallaxFocus.y += (zPy - this.parallaxFocus.y) * zLerp;
+
+      if (this.zenAmbient && !this.pointerDown) {
+        this.zenAmbientTimer -= dt;
+        if (this.zenAmbientTimer <= 0) {
+          this.zenAmbientTimer = 2.05 + Math.sin(this.simTime * 0.9) * 0.35;
+          this.zenAmbientBeatCount += 1;
+          const ang = this.simTime * 0.95 + this.zenAmbientBeatCount * 1.15;
+          const rx = Math.cos(ang) * 0.36;
+          const ry = Math.sin(ang * 0.82) * 0.3;
+          this.fluid.applyPearlWave(rx, ry, 0.34, 0.42);
+          this.spawnPulse(rx, ry, 0.4, this.act.accentHex, 0.56);
+          this.playTitleChimeAudio(rx, ry, 0.72);
+          if (this.zenAmbientBeatCount % 3 === 0 && this.bubbles.length < 4) {
+            this.spawnBubbleCage(rx * 0.8, ry * 0.8, 0.19 + (this.zenAmbientBeatCount % 3) * 0.03, []);
+          }
+        }
+      }
+
+      this.fluid.step(dt, this.chamber);
+      this.updateBubbles(dt);
+      this.updateStitches(dt);
+      this.updatePulses(dt);
+      this.updateCallouts(dt);
+      this.audio.setTension(0);
+      this.setComboAudioIntensity(0, false);
+      this.hudEmitAccum += dt;
+      if (this.hudDirty || this.hudEmitAccum >= 0.15) {
+        this.hudEmitAccum = 0;
+        this.notifyUI();
+      }
+      this.renderNow(dt);
+      return;
+    }
+
     // Visceral 80ms Hitstop Freeze-Frame + Micro-Camera Punch / Zoom / Rainbow Chain Bloom decay!
     this.hitstopFlash = Math.max(0, this.hitstopFlash - dt * 5.8);
     this.shakeAmount = Math.max(0, this.shakeAmount - dt * 3.6);
@@ -2268,6 +3316,31 @@ export class GameController implements IGameController {
     this.wakeCarveCooldown = Math.max(0, this.wakeCarveCooldown - dt);
     this.moltenSpawnCooldown = Math.max(0, this.moltenSpawnCooldown - dt);
     this.rimBreachCooldown = Math.max(0, this.rimBreachCooldown - dt);
+    this.solarDeflectCooldown = Math.max(0, this.solarDeflectCooldown - dt);
+    this.duelParryCooldown = Math.max(0, this.duelParryCooldown - dt);
+    this.thermalQuenchCooldown = Math.max(0, this.thermalQuenchCooldown - dt);
+
+    // Live mid-match 3-Star Par milestone tracking & ascending golden star-bell chimes!
+    if (this.chamber.parScore > 0 && !this.onboarding.active) {
+      const { liveStars } = computeLiveStarProgress(this.score, this.chamber.parScore);
+      if (liveStars > this.liveStarsEarned) {
+        this.liveStarsEarned = liveStars;
+        this.playStarEarnedAudio(liveStars as 1 | 2 | 3);
+        this.spawnPulse(0, 0, 0.42 + liveStars * 0.1, '#ffd86b', 0.62);
+        this.hudDirty = true;
+      }
+    }
+
+    // Morphing Act 3 crystal prism gates & Act 4 breathing hyperbolic Catenoid saddle!
+    if (this.act.number === 3) {
+      this.gateAngle += dt * (0.44 + (this.overdriveActive ? 0.34 : 0));
+    }
+    if (this.act.number === 4) {
+      const targetBreath = 0.35 + Math.sin(this.simTime * 1.4) * 0.25 + (this.desertWindActive ? 0.4 : 0);
+      this.catenoidBreath += (clamp(targetBreath, 0, 1) - this.catenoidBreath) * Math.min(1, dt * 3.5);
+    } else {
+      this.catenoidBreath *= Math.max(0, 1 - dt * 4);
+    }
     if (this.bossPhaseBannerTimer > 0) {
       this.bossPhaseBannerTimer = Math.max(0, this.bossPhaseBannerTimer - dt);
       if (this.bossPhaseBannerTimer <= 0 && this.bossPhaseBanner) {
@@ -2343,7 +3416,9 @@ export class GameController implements IGameController {
     const enemyDt = this.overdriveActive ? dt * 0.42 : dt;
     this.updateDews(dt);
     this.updateEnemies(enemyDt);
+    this.updateSilkFilaments(dt);
     this.updateBoss(enemyDt);
+    this.updateBubbles(dt);
     this.updateHolesAndRims(dt);
     this.updateStitches(dt);
     this.updatePulses(dt);
@@ -2449,15 +3524,58 @@ export class GameController implements IGameController {
       overdriveActive: this.overdriveActive,
       zoneActive: this.overdriveActive,
       feverProgress: this.resonance,
-      actIndex: this.previewActIndex ?? (this.phase === 'title' || this.phase === 'atelier' ? 1 : this.act.number),
+      actIndex: this.isZenMode
+        ? this.zenActIndex
+        : this.previewActIndex ?? (this.phase === 'title' || this.phase === 'atelier' ? 1 : this.act.number),
       combo: this.chain,
-      focalSpot: this.phase === 'playing' ? this.focalSpot : null,
+      focalSpot: this.phase === 'playing' && !this.isZenMode ? this.focalSpot : null,
       vesselTilt: {
-        x: clamp(this.chamber.gravitySlope.x + this.tiltRecoil.x + (this.desertWindActive ? this.desertWindDir.x * 0.28 : 0), -0.58, 0.58),
-        y: clamp(this.chamber.gravitySlope.y + this.tiltRecoil.y + (this.desertWindActive ? this.desertWindDir.y * 0.28 : 0), -0.58, 0.58),
+        x: clamp(
+          this.chamber.gravitySlope.x +
+            this.tiltRecoil.x +
+            this.gyroTilt.x +
+            (this.desertWindActive ? this.desertWindDir.x * 0.28 : 0),
+          -0.58,
+          0.58
+        ),
+        y: clamp(
+          this.chamber.gravitySlope.y +
+            this.tiltRecoil.y +
+            this.gyroTilt.y +
+            (this.desertWindActive ? this.desertWindDir.y * 0.28 : 0),
+          -0.58,
+          0.58
+        ),
       },
-      parallaxTarget: { ...this.parallaxFocus },
+      parallaxTarget: {
+        x: clamp(this.parallaxFocus.x + this.gyroTilt.x * 1.4, -1, 1),
+        y: clamp(this.parallaxFocus.y + this.gyroTilt.y * 1.4, -1, 1),
+      },
       isVictoryMode: this.phase === 'victory',
+      bubbles: this.bubbles,
+      lassoPreview:
+        this.pointerDown && this.phase === 'playing' && isCurvingTowardClosure(this.dragTrail)
+          ? this.dragTrail
+          : undefined,
+      lassoGlow:
+        this.pointerDown && this.phase === 'playing'
+          ? computeLassoPreviewBounds(this.dragTrail)
+          : null,
+      bubbleChainArcs: this.bubbleChainArcs.length > 0 ? this.bubbleChainArcs : undefined,
+      audioBands: this.getLiveAudioBands(),
+      isZenMode: this.isZenMode,
+      relicPreviewBoss: this.phase === 'atelier' ? this.relicPreviewBoss : null,
+      relicOrbit: { yaw: this.relicOrbit.yaw, pitch: this.relicOrbit.pitch },
+      silkFilaments: this.silkFilaments.length > 0 ? this.silkFilaments : undefined,
+      solarBeams: this.solarBeams.length > 0 ? this.solarBeams : undefined,
+      rivalStylus: this.rivalStylus,
+      gateAngle: this.act.number === 3 ? this.gateAngle : undefined,
+      catenoidBreath: this.act.number === 4 ? this.catenoidBreath : undefined,
+      bossPhase: this.boss ? this.boss.phaseIndex : undefined,
+      bossActive: this.boss !== null,
+      vistaPulse: clamp(this.vistaPulseTimer / 2.0, 0, 1),
+      broodEggs: this.broodEggs.length > 0 ? this.broodEggs : undefined,
+      thermalRing: this.thermalRing,
     };
     this.renderer.render(frame, dt);
   }
@@ -2681,6 +3799,104 @@ export class GameController implements IGameController {
       }
     }
 
+    // SILK WEAVER FILAMENTS: Slashing across a golden silk divider severs it with SILK SEVERED!
+    if (this.silkFilaments.length > 0) {
+      for (let si = this.silkFilaments.length - 1; si >= 0; si--) {
+        const sf = this.silkFilaments[si];
+        const midX = (sf.x1 + sf.x2) * 0.5;
+        const midY = (sf.y1 + sf.y2) * 0.5;
+        const nearMid = distSegmentToPoint(prev.x, prev.y, curr.x, curr.y, midX, midY) <= 0.2;
+        const nearEnd1 = distSegmentToPoint(sf.x1, sf.y1, sf.x2, sf.y2, curr.x, curr.y) <= 0.11;
+        if (nearMid || nearEnd1) {
+          this.silkFilaments.splice(si, 1);
+          const ownerId = this.silkFilamentOwners.get(sf.id);
+          this.silkFilamentOwners.delete(sf.id);
+          this.dragDidStitch = true;
+          const pts = Math.round(420 * this.stats.shredScoreMultiplier);
+          this.score += pts;
+          this.addResonance(0.2);
+          this.fluid.applyPearlWave(midX, midY, 0.44, 1.05);
+          this.spawnPulse(midX, midY, 0.52, '#ffd86b', 1.15);
+          this.renderer.spawnBurstParticles(midX, midY, '#ffd86b', 24);
+          this.playSutureAudio(midX);
+          this.haptic(18);
+          this.spawnCallout(midX, midY + 0.08, `SILK SEVERED! +${pts}`, '#ffd86b', 1.14);
+          if (ownerId !== undefined) {
+            const weaver = this.enemies.find((e) => e.id === ownerId);
+            if (weaver) {
+              weaver.stunTimer = Math.max(weaver.stunTimer, 1.6);
+              weaver.hp -= 35;
+              if (weaver.hp <= 0) this.shredEnemy(weaver, '#ffd86b', 'SILK SNAP');
+            }
+          }
+          this.hudDirty = true;
+        }
+      }
+    }
+
+    // BOSS 1 (BROODMOTHER): Slashing across a glowing Amber Rupture Egg Sac triggers BROOD CRUSH!
+    if (this.broodEggs.length > 0) {
+      for (let ei = this.broodEggs.length - 1; ei >= 0; ei--) {
+        const egg = this.broodEggs[ei];
+        if (distSegmentToPoint(prev.x, prev.y, curr.x, curr.y, egg.x, egg.y) <= 0.14) {
+          this.dragDidStitch = true;
+          this.crushBroodEgg(ei);
+        }
+      }
+    }
+
+    // BOSS 3 (GLASSBLOWER'S LUNG): Slashing across the expanding molten Thermal Exhale Ring triggers THERMAL QUENCH!
+    if (
+      this.boss &&
+      this.boss.def.id === 'boss_lung' &&
+      this.thermalRing &&
+      !this.thermalRing.inhaling &&
+      this.thermalQuenchCooldown <= 0
+    ) {
+      const dPrev = Math.hypot(prev.x - this.boss.x, prev.y - this.boss.y);
+      const dCurr = Math.hypot(curr.x - this.boss.x, curr.y - this.boss.y);
+      const r = this.thermalRing.radius;
+      const crossedRing =
+        Math.abs(dCurr - r) <= 0.14 || (dPrev < r && dCurr >= r) || (dPrev > r && dCurr <= r);
+      if (crossedRing) {
+        this.dragDidStitch = true;
+        this.triggerThermalQuench(curr.x, curr.y);
+      }
+    }
+
+    // BOSS 2 (HELIOS): Slashing across a rotating 3D volumetric golden Solar Beam triggers SOLAR DEFLECT!
+    if (this.boss && this.boss.def.id === 'boss_helios' && this.solarBeams.length > 0 && this.solarDeflectCooldown <= 0) {
+      for (const beam of this.solarBeams) {
+        const bx = this.boss.x;
+        const by = this.boss.y;
+        const ex = bx + Math.cos(beam.angle) * 0.9;
+        const ey = by + Math.sin(beam.angle) * 0.9;
+        if (distSegmentToPoint(bx, by, ex, ey, curr.x, curr.y) <= 0.12) {
+          this.dragDidStitch = true;
+          this.triggerSolarDeflect(curr.x, curr.y);
+          break;
+        }
+      }
+    }
+
+    // BOSS 4 (RIVAL SOVEREIGN): Slashing across the live violet Rival Stylus calligraphy trail triggers DUEL PARRY!
+    if (this.boss && this.rivalStylus && this.rivalStylus.active && this.duelParryCooldown <= 0) {
+      const tr = this.rivalStylus.trail;
+      let hitTrail = distSegmentToPoint(prev.x, prev.y, curr.x, curr.y, this.rivalStylus.x, this.rivalStylus.y) <= 0.16;
+      if (!hitTrail && tr.length >= 2) {
+        for (let ti = 0; ti < tr.length - 1; ti += 2) {
+          if (distSegmentToPoint(tr[ti].x, tr[ti].y, tr[ti + 1].x, tr[ti + 1].y, curr.x, curr.y) <= 0.12) {
+            hitTrail = true;
+            break;
+          }
+        }
+      }
+      if (hitTrail) {
+        this.dragDidStitch = true;
+        this.triggerDuelParry(curr.x, curr.y);
+      }
+    }
+
     // BOSS COUNTER-PLAY BONUS: Slashing straight across a Boss during its telegraphed hazard window triggers COUNTER-SLICE!
     if (this.boss && this.bossTelegraphed && !this.onboarding.active) {
       if (distSegmentToPoint(prev.x, prev.y, curr.x, curr.y, this.boss.x, this.boss.y) <= 0.24) {
@@ -2706,6 +3922,140 @@ export class GameController implements IGameController {
     this.damageBoss(125, 'COUNTER-SLICE', true);
     this.spawnCallout(boss.x, clamp(boss.y + 0.2, -0.45, 0.52), 'COUNTER-SLICE +650', '#7df9ff', 1.15);
     this.hudDirty = true;
+  }
+
+  private triggerSolarDeflect(x: number, y: number): void {
+    const boss = this.boss;
+    if (!boss) return;
+    this.solarDeflectCooldown = 1.25;
+    boss.vulnerableTimer = Math.max(boss.vulnerableTimer, 2.6);
+    const pts = Math.round(500 * this.stats.shredScoreMultiplier);
+    this.score += pts;
+    this.addResonance(0.24);
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.042);
+    this.hitstopFlash = 1.0;
+    this.cameraPunch = Math.max(this.cameraPunch, 0.8);
+    this.fluid.applyPearlWave(x, y, 0.48, 1.15);
+    this.spawnPulse(x, y, 0.54, '#ffe066', 1.25);
+    this.renderer.spawnBurstParticles(x, y, '#ffe066', 28);
+    this.playSutureAudio(x);
+    this.haptic(18);
+    this.damageBoss(115, 'SOLAR DEFLECT', true);
+    this.spawnCallout(x, clamp(y + 0.14, -0.45, 0.52), `SOLAR DEFLECT! +${pts}`, '#ffe066', 1.18);
+    this.hudDirty = true;
+  }
+
+  private triggerDuelParry(x: number, y: number): void {
+    const boss = this.boss;
+    if (!boss) return;
+    this.duelParryCooldown = 1.4;
+    boss.vulnerableTimer = Math.max(boss.vulnerableTimer, 2.8);
+    if (this.rivalStylus) {
+      this.rivalStylus.trail = [];
+    }
+    const pts = Math.round(650 * this.stats.shredScoreMultiplier);
+    this.score += pts;
+    this.addResonance(0.28);
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.04);
+    this.hitstopFlash = 1.0;
+    this.cameraPunch = Math.max(this.cameraPunch, 0.86);
+    this.fluid.applyPearlWave(x, y, 0.52, 1.2);
+    this.spawnPulse(x, y, 0.58, '#e288ff', 1.28);
+    this.renderer.spawnBurstParticles(x, y, '#e288ff', 30);
+    this.renderer.spawnBurstParticles(x, y, '#ffd86b', 16);
+    this.playSutureAudio(x);
+    this.haptic(18);
+    this.damageBoss(135, 'DUEL PARRY', true);
+    this.spawnCallout(x, clamp(y + 0.16, -0.45, 0.52), `DUEL PARRY! +${pts}`, '#e288ff', 1.18);
+    this.hudDirty = true;
+  }
+
+  private crushBroodEgg(eggIndex: number): void {
+    const egg = this.broodEggs[eggIndex];
+    if (!egg) return;
+    this.broodEggs.splice(eggIndex, 1);
+    const pts = Math.round(450 * this.stats.shredScoreMultiplier);
+    this.score += pts;
+    this.addResonance(0.18);
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.036);
+    this.hitstopFlash = Math.max(this.hitstopFlash, 0.92);
+    this.cameraPunch = Math.max(this.cameraPunch, 0.72);
+    this.fluid.applyPearlWave(egg.x, egg.y, 0.36, 0.95);
+    this.spawnPulse(egg.x, egg.y, 0.44, '#ffb74d', 1.12);
+    this.renderer.spawnBurstParticles(egg.x, egg.y, '#ffb74d', 24);
+    this.renderer.spawnBurstParticles(egg.x, egg.y, '#ffd86b', 14);
+    this.playBroodCrushAudio(egg.x);
+    this.haptic(18);
+    if (this.boss && this.boss.def.id === 'boss_broodmother') {
+      this.boss.vulnerableTimer = Math.max(this.boss.vulnerableTimer, 2.2);
+      this.damageBoss(95, 'BROOD CRUSH', true);
+    }
+    this.spawnCallout(egg.x, clamp(egg.y + 0.12, -0.45, 0.52), `BROOD CRUSH! +${pts}`, '#ffb74d', 1.15);
+    this.hudDirty = true;
+  }
+
+  private triggerThermalQuench(x: number, y: number): void {
+    const boss = this.boss;
+    if (!boss) return;
+    this.thermalRing = null;
+    this.thermalCycleTimer = 3.2;
+    this.thermalQuenchCooldown = 1.3;
+    boss.vulnerableTimer = Math.max(boss.vulnerableTimer, 2.8);
+    boss.domeRadius = Math.max(0.12, boss.domeRadius - 0.18);
+    const pts = Math.round(550 * this.stats.shredScoreMultiplier);
+    this.score += pts;
+    this.addResonance(0.24);
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.042);
+    this.hitstopFlash = 1.0;
+    this.cameraPunch = Math.max(this.cameraPunch, 0.84);
+    this.fluid.applyPearlWave(x, y, 0.54, 1.2);
+    this.spawnPulse(x, y, 0.62, '#7df9ff', 1.28);
+    this.spawnPulse(boss.x, boss.y, 0.44, '#ffd86b', 1.05);
+    this.renderer.spawnBurstParticles(x, y, '#7df9ff', 30);
+    this.renderer.spawnBurstParticles(x, y, '#ffd86b', 16);
+    this.playThermalQuenchAudio(x);
+    this.haptic(18);
+    this.damageBoss(125, 'THERMAL QUENCH', true);
+    this.spawnCallout(x, clamp(y + 0.14, -0.45, 0.52), `THERMAL QUENCH! +${pts}`, '#7df9ff', 1.18);
+    this.hudDirty = true;
+  }
+
+  private spawnBroodEggWave(count: number): void {
+    const boss = this.boss;
+    if (!boss) return;
+    for (let i = 0; i < count && this.broodEggs.length < 3; i++) {
+      const ang = this.simTime * 1.1 + (i / Math.max(1, count)) * Math.PI * 2 + 0.45;
+      const dist = 0.38 + (i % 2) * 0.14;
+      const ex = clamp(boss.x + Math.cos(ang) * dist, -0.62, 0.62);
+      const ey = clamp(boss.y + Math.sin(ang) * dist, -0.62, 0.62);
+      const tooClose = this.broodEggs.some((other) => Math.hypot(other.x - ex, other.y - ey) < 0.22);
+      if (tooClose) continue;
+      this.broodEggs.push({
+        id: this.nextEntityId++,
+        x: ex,
+        y: ey,
+        progress: 0.05,
+      });
+      this.spawnPulse(ex, ey, 0.2, '#ffb74d', 0.72);
+    }
+  }
+
+  private updateSilkFilaments(dt: number): void {
+    for (let i = this.silkFilaments.length - 1; i >= 0; i--) {
+      const sf = this.silkFilaments[i];
+      const ownerId = this.silkFilamentOwners.get(sf.id);
+      const owner = ownerId !== undefined ? this.enemies.find((e) => e.id === ownerId) : undefined;
+      if (!owner || this.trappedEnemyIdsSet.has(owner.id)) {
+        this.silkFilaments.splice(i, 1);
+        this.silkFilamentOwners.delete(sf.id);
+        continue;
+      }
+      sf.x1 = owner.x;
+      sf.y1 = owner.y;
+      const midX = (sf.x1 + sf.x2) * 0.5;
+      const midY = (sf.y1 + sf.y2) * 0.5;
+      this.fluid.applyWaveRipple(midX, midY, 0.14, -0.25 * dt * 10);
+    }
   }
 
   // ---------- 4-BEAT INTERACTIVE SHOW-DON'T-TELL ONBOARDING ----------
@@ -2998,7 +4348,7 @@ export class GameController implements IGameController {
     this.spawnEnemyAt(kind, Math.cos(ang) * r, Math.sin(ang) * r);
   }
 
-  private spawnEnemyAt(kind: EnemyKind, x: number, y: number): void {
+  private spawnEnemyAt(kind: EnemyKind, x: number, y: number, forcedRole?: EcologyRole): GameplayEnemyEntity {
     const hpMap: Record<EnemyKind, number> = {
       capillary_spider: 50,
       meniscus_leech: 65,
@@ -3014,25 +4364,51 @@ export class GameController implements IGameController {
       thermal_mite: 0.052,
     };
 
+    // Assign Milestone 2 Living Physics-Aware Ecology roles organically across Acts 2-5 & Endless Waves 2+!
+    let ecologyRole: EcologyRole | undefined = forcedRole;
+    if (!ecologyRole && !this.onboarding.active && (this.act.number >= 2 || (this.mode === 'endless' && this.endlessWave >= 2))) {
+      const roll = this.rng();
+      const canMimic = this.act.number >= 3 || (this.mode === 'endless' && this.endlessWave >= 3);
+      if (canMimic && roll < 0.16) {
+        ecologyRole = 'mimic';
+      } else if (roll < 0.38 && (kind === 'capillary_spider' || kind === 'rival_skimmer')) {
+        ecologyRole = 'manta';
+      } else if (roll < 0.56 && (kind === 'meniscus_leech' || kind === 'prism_sentinel')) {
+        ecologyRole = 'weaver';
+      }
+    }
+
     const id = this.nextEntityId++;
-    this.enemies.push({
+    const spawnX = ecologyRole === 'mimic' ? clamp(x * 0.62, -0.52, 0.52) : x;
+    const spawnY = ecologyRole === 'mimic' ? clamp(y * 0.62, -0.52, 0.52) : y;
+    const entity: GameplayEnemyEntity = {
       id,
       kind,
-      x,
-      y,
-      vx: -x * 0.24,
-      vy: -y * 0.24,
+      x: spawnX,
+      y: spawnY,
+      vx: ecologyRole === 'mimic' ? 0 : -spawnX * 0.24,
+      vy: ecologyRole === 'mimic' ? 0 : -spawnY * 0.24,
       hp: hpMap[kind],
       maxHp: hpMap[kind],
       radius: radMap[kind],
       phase: this.rng() * Math.PI * 2,
       stunTimer: 0,
       slowFactor: 1,
-      armorShield: kind === 'prism_sentinel' ? 1 : 0,
+      armorShield: kind === 'prism_sentinel' && !ecologyRole ? 1 : 0,
       trailTimer: 0,
-    });
+      ecologyRole,
+      mimicRevealed: ecologyRole === 'mimic' ? false : undefined,
+    };
+    this.enemies.push(entity);
     // Crisp spawn entrance ring telegraph on the film
-    this.spawnPulse(x, y, 0.14, kind === 'prism_sentinel' ? '#63e8ff' : '#ff6b8b', 0.45);
+    this.spawnPulse(
+      spawnX,
+      spawnY,
+      0.14,
+      ecologyRole === 'mimic' ? '#ffe184' : ecologyRole === 'manta' ? '#63e8ff' : ecologyRole === 'weaver' ? '#63f5b8' : kind === 'prism_sentinel' ? '#63e8ff' : '#ff6b8b',
+      0.45
+    );
+    return entity;
   }
 
   private spawnDew(): void {
@@ -3107,7 +4483,12 @@ export class GameController implements IGameController {
       const e = this.enemies[i];
       if (e.hp <= 0) {
         this.enemyTelegraphed.delete(e.id);
+        this.trappedEnemyIdsSet.delete(e.id);
         this.enemies.splice(i, 1);
+        continue;
+      }
+      // Enemies lifted inside a floating 3D Soap Bubble Cage are suspended safely off the liquid!
+      if (this.trappedEnemyIdsSet.has(e.id)) {
         continue;
       }
 
@@ -3189,8 +4570,79 @@ export class GameController implements IGameController {
     }
   }
 
-  private stepEnemyBehavior(e: EnemyEntity, dt: number, localNm: number): void {
+  private stepEnemyBehavior(e: GameplayEnemyEntity, dt: number, localNm: number): void {
     const drainResist = localNm < 150 ? 1 - this.stats.silverDrainResist : 1;
+
+    // MILESTONE 2 LIVING CREATURE ECOLOGY BEHAVIORS:
+    if (e.ecologyRole === 'manta') {
+      // WAVE-SURFER MANTA: Samples live capillary wave height & slope to surf & bank across swells!
+      const waveH = this.fluid.sampleWaveHeight(e.x, e.y);
+      const slope = this.fluid.sampleWaveSlope(e.x, e.y);
+      const surfBoost = 1.0 + Math.min(1.4, Math.abs(waveH) * 1.15);
+      const orbitAng = Math.atan2(e.y, e.x) + dt * 0.9 * surfBoost;
+      const targetR = 0.46 + Math.sin(e.phase * 0.8) * 0.18;
+      e.vx += ((Math.cos(orbitAng) * targetR - e.x) * 1.9 + slope.x * 1.45) * e.slowFactor * dt;
+      e.vy += ((Math.sin(orbitAng) * targetR - e.y) * 1.9 + slope.y * 1.45) * e.slowFactor * dt;
+      return;
+    }
+
+    if (e.ecologyRole === 'weaver') {
+      // SILK WEAVER: Orbits rim perimeter & anchors taut golden silk divider filaments across the liquid!
+      const ang = Math.atan2(e.y, e.x) + dt * 0.45 * e.slowFactor;
+      const tx = Math.cos(ang) * 0.54;
+      const ty = Math.sin(ang) * 0.54;
+      e.vx += (tx - e.x) * 1.8 * dt;
+      e.vy += (ty - e.y) * 1.8 * dt;
+      e.trailTimer += dt;
+      const hasFilament = Array.from(this.silkFilamentOwners.values()).includes(e.id);
+      if (!hasFilament && e.trailTimer >= 1.6 && this.silkFilaments.length < 3) {
+        e.trailTimer = 0;
+        const anchorAng = Math.atan2(e.y, e.x) + Math.PI * (0.75 + this.rng() * 0.5);
+        const sfId = this.nextEntityId++;
+        this.silkFilaments.push({
+          id: sfId,
+          x1: e.x,
+          y1: e.y,
+          x2: Math.cos(anchorAng) * 0.62,
+          y2: Math.sin(anchorAng) * 0.62,
+          cutProgress: 0,
+        });
+        this.silkFilamentOwners.set(sfId, e.id);
+        this.spawnPulse(e.x, e.y, 0.2, '#ffd86b', 0.65);
+      }
+      return;
+    }
+
+    if (e.ecologyRole === 'mimic') {
+      // DEW MIMIC: Disguised as a gleaming golden Dew Orb until pointer approaches < 0.36 or a wave hits!
+      if (!e.mimicRevealed) {
+        const waveHit = Math.abs(this.fluid.sampleWaveHeight(e.x, e.y)) > 0.36;
+        const ptrNear = this.pointerDown && Math.hypot(this.pointerPos.x - e.x, this.pointerPos.y - e.y) < 0.36;
+        if (waveHit || ptrNear) {
+          e.mimicRevealed = true;
+          this.spawnPulse(e.x, e.y, 0.32, '#ff5d8f', 0.95);
+          this.renderer.spawnBurstParticles(e.x, e.y, '#ff5d8f', 16);
+          this.playSfxSpatial('sfx_meta_crackle', 1.35, 0.88, e.x);
+          this.haptic(12);
+          this.spawnCallout(e.x, e.y + 0.12, 'MIMIC SPRUNG!', '#ff6b8b', 1.08);
+          this.hudDirty = true;
+        } else {
+          // Serene decoy bob like golden Dew
+          e.vx += Math.cos(e.phase * 0.7) * 0.08 * dt;
+          e.vy += Math.sin(e.phase * 0.7) * 0.08 * dt;
+          return;
+        }
+      }
+      // Once sprung: agile ruby lunge toward pointer or center!
+      const tx = this.pointerDown ? this.pointerPos.x : 0;
+      const ty = this.pointerDown ? this.pointerPos.y : 0;
+      const dx = tx - e.x;
+      const dy = ty - e.y;
+      const d = Math.hypot(dx, dy) + 0.001;
+      e.vx += (dx / d) * 0.92 * e.slowFactor * dt * 2.5;
+      e.vy += (dy / d) * 0.92 * e.slowFactor * dt * 2.5;
+      return;
+    }
 
     if (e.kind === 'capillary_spider') {
       // Rush player stylus or cluster eagerly around nearest Dew node to form lucrative multi-shred packs!
@@ -3267,10 +4719,18 @@ export class GameController implements IGameController {
     }
   }
 
-  private shredEnemy(enemy: EnemyEntity, colorHex: string, tag?: string): void {
+  private shredEnemy(enemy: GameplayEnemyEntity, colorHex: string, tag?: string): void {
     const idx = this.enemies.indexOf(enemy);
     if (idx !== -1) this.enemies.splice(idx, 1);
     this.enemyTelegraphed.delete(enemy.id);
+    this.trappedEnemyIdsSet.delete(enemy.id);
+
+    // Reward popping/shredding a sprung Dew Mimic with 2x Bonus Essence + Dew Burst!
+    if (enemy.ecologyRole === 'mimic') {
+      this.earnedEssences += 45;
+      this.spawnDewAt(enemy.x + 0.08, enemy.y - 0.06);
+      this.spawnDewAt(enemy.x - 0.08, enemy.y + 0.06);
+    }
 
     this.shredsTotal += 1;
     this.shredStreak = Math.min(16, this.shredStreak + 1);
@@ -3444,9 +4904,17 @@ export class GameController implements IGameController {
       this.callouts = [];
       const romanPhase = targetPhase === 1 ? 'II' : 'III';
       const nextPhaseDef = boss.def.phases[targetPhase];
-      this.bossPhaseBanner = `PHASE ${romanPhase} · ${nextPhaseDef.label.toUpperCase()}`;
+      const isEclipseFracture = boss.def.id === 'boss_absolute_zero' && targetPhase === 2;
+      this.bossPhaseBanner = isEclipseFracture
+        ? 'PHASE III · ECLIPSE FRACTURE'
+        : `PHASE ${romanPhase} · ${nextPhaseDef.label.toUpperCase()}`;
       this.bossPhaseBannerTimer = 2.6;
-      this.spawnCallout(boss.x, clamp(boss.y + 0.24, -0.45, 0.52), `PHASE ${romanPhase} BREAK!`, '#ff8fab', 1.16);
+      if (isEclipseFracture) {
+        this.playOverdriveAudio();
+        this.spawnCallout(boss.x, clamp(boss.y + 0.24, -0.45, 0.52), 'ECLIPSE FRACTURE!', '#ffd86b', 1.2);
+      } else {
+        this.spawnCallout(boss.x, clamp(boss.y + 0.24, -0.45, 0.52), `PHASE ${romanPhase} BREAK!`, '#ff8fab', 1.16);
+      }
       if (boss.def.id === 'boss_broodmother') {
         boss.silkNodes = this.buildBossSilkNodes(boss.def.id, 3 + targetPhase);
       }
@@ -3457,32 +4925,126 @@ export class GameController implements IGameController {
 
     // Boss movement & continuous signature physics
     if (boss.def.id === 'boss_broodmother') {
+      this.solarBeams = [];
+      this.rivalStylus = null;
+      this.thermalRing = null;
       boss.x = Math.cos(boss.angle * 0.55) * 0.18;
       boss.y = Math.sin(boss.angle * 0.75) * 0.16;
       for (const node of boss.silkNodes) {
         if (!node.active) continue;
         this.fluid.applyLeechDrain(node.x, node.y, 0.1, (26 + boss.phaseIndex * 10) * dt);
       }
+
+      // BOSS 1 SET-PIECE: Amber Rupture Egg Sacs that hatch into Striders after 4.2s unless crushed!
+      this.broodEggSpawnTimer -= dt;
+      if (this.broodEggSpawnTimer <= 0 && this.broodEggs.length < 3) {
+        this.broodEggSpawnTimer = Math.max(3.6, 5.2 - boss.phaseIndex * 0.65);
+        this.spawnBroodEggWave(boss.phaseIndex >= 2 ? 3 : 2);
+      }
+      for (let ei = this.broodEggs.length - 1; ei >= 0; ei--) {
+        const egg = this.broodEggs[ei];
+        egg.progress += dt / 4.2;
+        this.fluid.applyWaveRipple(egg.x, egg.y, 0.14, -0.35 * dt * 10);
+        if (egg.progress >= 1.0) {
+          this.broodEggs.splice(ei, 1);
+          this.spawnPulse(egg.x, egg.y, 0.26, '#ffb74d', 0.85);
+          this.renderer.spawnBurstParticles(egg.x, egg.y, '#ffb74d', 14);
+          if (this.enemies.length < this.chamber.maxEnemies) {
+            this.spawnEnemyAt('capillary_spider', egg.x, egg.y);
+          }
+        }
+      }
     } else if (boss.def.id === 'boss_helios') {
+      this.broodEggs = [];
+      this.thermalRing = null;
       boss.x = Math.cos(boss.angle * 0.85) * 0.36;
       boss.y = Math.sin(boss.angle * 0.85) * 0.36;
-      const bx = Math.cos(boss.angle * 1.4) * 0.52;
-      const by = Math.sin(boss.angle * 1.4) * 0.52;
-      this.fluid.applyLeechDrain(bx, by, 0.11, (34 + boss.phaseIndex * 12) * dt);
+      // Rotating 3D volumetric golden Solar Beams radiating from Helios's central prism!
+      const beamCount = 1 + boss.phaseIndex;
+      this.solarBeams = [];
+      for (let bi = 0; bi < beamCount; bi++) {
+        const bAng = boss.angle * 0.92 + (bi / beamCount) * Math.PI * 2;
+        this.solarBeams.push({
+          angle: bAng,
+          width: 0.08 + boss.phaseIndex * 0.015,
+          intensity: 0.8 + boss.phaseIndex * 0.1,
+        });
+        const bx = clamp(boss.x + Math.cos(bAng) * 0.45, -0.78, 0.78);
+        const by = clamp(boss.y + Math.sin(bAng) * 0.45, -0.78, 0.78);
+        this.fluid.applyLeechDrain(bx, by, 0.1, (26 + boss.phaseIndex * 10) * dt);
+      }
+      this.rivalStylus = null;
     } else if (boss.def.id === 'boss_lung') {
+      this.solarBeams = [];
+      this.rivalStylus = null;
+      this.broodEggs = [];
       boss.x = Math.sin(boss.angle * 0.4) * 0.08;
       boss.y = Math.cos(boss.angle * 0.4) * 0.08;
       boss.domeRadius = Math.min(0.56, boss.domeRadius + dt * (0.042 + boss.phaseIndex * 0.018));
       this.fluid.applyLeechDrain(boss.x, boss.y, boss.domeRadius * 0.9, 28 * dt);
+
+      // BOSS 3 SET-PIECE: Rhythmic Inhale -> Expanding Molten Thermal Exhale Ring (slash for THERMAL QUENCH!)
+      const maybeThermal = this.renderer as unknown as {
+        injectThermalPulse?: (r: number, inhaling: boolean) => void;
+      };
+      if (!this.thermalRing) {
+        this.thermalCycleTimer -= dt;
+        if (this.thermalCycleTimer <= 0) {
+          this.thermalRing = { radius: 0.72, intensity: 0.72, inhaling: true };
+        }
+      } else if (this.thermalRing.inhaling) {
+        this.thermalRing.radius -= dt * 0.52;
+        this.thermalRing.intensity = clamp(0.65 + (0.72 - this.thermalRing.radius) * 0.6, 0.65, 1.0);
+        maybeThermal.injectThermalPulse?.(this.thermalRing.radius, true);
+        if (this.thermalRing.radius <= 0.16) {
+          this.thermalRing.inhaling = false;
+          this.thermalRing.radius = 0.16;
+          this.thermalRing.intensity = 1.0;
+          this.fluid.applyPearlWave(boss.x, boss.y, 0.46, 0.88);
+          this.spawnPulse(boss.x, boss.y, 0.52, '#ff8a4c', 1.05);
+          this.playSfxSpatial('sfx_rupture_pop', 0.88, 0.85, boss.x);
+        }
+      } else {
+        this.thermalRing.radius += dt * (0.44 + boss.phaseIndex * 0.08);
+        this.thermalRing.intensity = clamp(1.0 - (this.thermalRing.radius - 0.16) * 0.7, 0.3, 1.0);
+        maybeThermal.injectThermalPulse?.(this.thermalRing.radius, false);
+        if (this.thermalRing.radius >= 0.88) {
+          this.thermalRing = null;
+          this.thermalCycleTimer = Math.max(2.3, 3.4 - boss.phaseIndex * 0.45);
+        }
+      }
     } else if (boss.def.id === 'boss_sovereign') {
+      this.solarBeams = [];
+      this.broodEggs = [];
+      this.thermalRing = null;
       const targetX = this.pointerDown ? -this.pointerPos.x * 0.72 : Math.cos(boss.angle) * 0.44;
       const targetY = this.pointerDown ? -this.pointerPos.y * 0.72 : Math.sin(boss.angle * 1.2) * 0.42;
       const prevX = boss.x;
       const prevY = boss.y;
       boss.x += (targetX - boss.x) * Math.min(1, dt * (2.6 + boss.phaseIndex * 0.8));
       boss.y += (targetY - boss.y) * Math.min(1, dt * (2.6 + boss.phaseIndex * 0.8));
+      const rvx = (boss.x - prevX) / Math.max(0.005, dt);
+      const rvy = (boss.y - prevY) / Math.max(0.005, dt);
       this.fluid.applyStylusStroke(boss.x, boss.y, boss.x - prevX, boss.y - prevY, 0.55, 0.85 + boss.phaseIndex * 0.2);
+
+      // Live 3D Spectral Rival Stylus sweeping calligraphic violet trails across the Catenoid!
+      if (!this.rivalStylus) {
+        this.rivalStylus = { x: boss.x, y: boss.y, vx: rvx, vy: rvy, active: true, trail: [] };
+      } else {
+        this.rivalStylus.x = boss.x;
+        this.rivalStylus.y = boss.y;
+        this.rivalStylus.vx = rvx;
+        this.rivalStylus.vy = rvy;
+        this.rivalStylus.active = true;
+      }
+      const lastPt = this.rivalStylus.trail[this.rivalStylus.trail.length - 1];
+      if (!lastPt || Math.hypot(boss.x - lastPt.x, boss.y - lastPt.y) >= 0.045) {
+        this.rivalStylus.trail.push({ x: boss.x, y: boss.y });
+        if (this.rivalStylus.trail.length > 20) this.rivalStylus.trail.shift();
+      }
     } else if (boss.def.id === 'boss_absolute_zero') {
+      this.solarBeams = [];
+      this.rivalStylus = null;
       boss.x = Math.sin(boss.angle * 0.5) * 0.14;
       boss.y = Math.cos(boss.angle * 0.65) * 0.14;
       // Deep warped gravitational well plunging DOWN into the 3D liquid membrane!
@@ -3646,7 +5208,7 @@ export class GameController implements IGameController {
         for (let ei = this.enemies.length - 1; ei >= 0; ei--) {
           if (this.enemies.length === 0) break;
           const e = this.enemies[ei];
-          if (!e) continue;
+          if (!e || this.trappedEnemyIdsSet.has(e.id)) continue;
           const dx = h.x - e.x;
           const dy = h.y - e.y;
           const d = Math.hypot(dx, dy);
@@ -3872,6 +5434,16 @@ export class GameController implements IGameController {
     const isHeroBanner =
       text.includes('OVERDRIVE') ||
       text.includes('PRISM ZONE') ||
+      text.includes('PRISM CAGE') ||
+      text.includes('CHAIN CAGE') ||
+      text.includes('AIR SUTURE') ||
+      text.includes('SILK SEVERED') ||
+      text.includes('MIMIC SPRUNG') ||
+      text.includes('SOLAR DEFLECT') ||
+      text.includes('DUEL PARRY') ||
+      text.includes('BROOD CRUSH') ||
+      text.includes('THERMAL QUENCH') ||
+      text.includes('ECLIPSE FRACTURE') ||
       text.includes('BRINK WELD') ||
       text.includes('COUNTER-SLICE') ||
       text.includes('SYNERGY') ||
@@ -4040,13 +5612,27 @@ export class GameController implements IGameController {
     this.renderer.spawnBurstParticles(0, 0, '#ffd166', 45);
     this.haptic(24);
 
-    // Boss Vanquished Mastery Bonus so clean Boss defeats reward 2-3 Stars!
+    // Boss Vanquished Mastery Bonus + 3D Boss Relic Unlock Celebration flag!
     if (this.boss && this.boss.hp <= 0) {
       const clearBonus =
         Math.round(this.chamber.parScore * 0.35) +
         this.rimShields * 600 +
         this.clutchWeldsTotal * 500;
       this.score += clearBonus;
+      const bossOrder = [
+        'boss_broodmother',
+        'boss_helios',
+        'boss_lung',
+        'boss_sovereign',
+        'boss_absolute_zero',
+      ];
+      const idx = bossOrder.indexOf(this.boss.def.id);
+      this.newlyUnlockedRelicBoss = idx >= 0 ? idx : null;
+      if (this.newlyUnlockedRelicBoss !== null) {
+        this.playRelicUnlockAudio();
+      }
+    } else {
+      this.newlyUnlockedRelicBoss = null;
     }
 
     let stars = computeChamberStars(
@@ -4179,6 +5765,93 @@ export class GameController implements IGameController {
         this.spawnPulse(0, 0, 0.62, '#ffd166', 1.15);
         this.renderer.spawnBurstParticles(0, 0, '#ffd166', 32);
         this.trySpawnMetastableHole(0.18, -0.1, 0.075);
+      },
+      startZen: (actIdx = 1) => this.startZen(actIdx),
+      setZenAct: (actIdx: number) => this.setZenAct(actIdx),
+      clearZen: () => this.clearZen(),
+      openRelics: () => this.openRelics(),
+      setRelicPreview: (idx: number | null) => this.setRelicPreview(idx),
+      orbitRelic: (dx: number, dy: number) => this.orbitRelic(dx, dy),
+      setGyroEnabled: (enabled: boolean) => this.setGyroEnabled(enabled),
+      spawnDemoBubble: (x = 0.06, y = 0.04, radius = 0.24) => {
+        const trapped = this.isZenMode
+          ? []
+          : this.enemies.filter((e) => !this.trappedEnemyIdsSet.has(e.id)).slice(0, 2).map((e) => e.id);
+        return this.spawnBubbleCage(x, y, radius, trapped);
+      },
+      getAudioBands: () => this.getLiveAudioBands(),
+      setZenAmbient: (enabled: boolean) => this.setZenAmbient(enabled),
+      snapPostcard: () => this.snapPostcard(),
+      triggerBubbleChainDemo: () => {
+        const e1 = this.spawnEnemyAt('capillary_spider', -0.26, 0.08);
+        const e2 = this.spawnEnemyAt('capillary_spider', 0.12, 0.14);
+        const e3 = this.spawnEnemyAt('capillary_spider', 0.34, -0.14);
+        const b1 = this.spawnBubbleCage(-0.26, 0.08, 0.22, [e1.id]);
+        const b2 = this.spawnBubbleCage(0.12, 0.14, 0.22, [e2.id]);
+        const b3 = this.spawnBubbleCage(0.34, -0.14, 0.22, [e3.id]);
+        if (b1 && b2 && b3) {
+          b1.altitude = 0.85;
+          b2.altitude = 0.85;
+          b3.altitude = 0.85;
+          const idx = this.bubbles.findIndex((x) => x.id === b1.id);
+          if (idx >= 0) this.popBubble(idx, 'tap');
+        }
+        return { queuedChains: this.pendingBubbleChains.length, activeBubbles: this.bubbles.length };
+      },
+      spawnEcologyShowcase: () => {
+        const manta = this.spawnEnemyAt('capillary_spider', -0.34, 0.22, 'manta');
+        const weaver = this.spawnEnemyAt('meniscus_leech', 0.42, 0.24, 'weaver');
+        const mimic = this.spawnEnemyAt('thermal_mite', 0.08, -0.32, 'mimic');
+        const sfId = this.nextEntityId++;
+        this.silkFilaments.push({
+          id: sfId,
+          x1: weaver.x,
+          y1: weaver.y,
+          x2: -0.44,
+          y2: -0.26,
+          cutProgress: 0,
+        });
+        this.silkFilamentOwners.set(sfId, weaver.id);
+        this.hudDirty = true;
+        return { mantaId: manta.id, weaverId: weaver.id, mimicId: mimic.id, silkFilaments: this.silkFilaments.length };
+      },
+      setBossPhase: (phaseIndex: 0 | 1 | 2) => {
+        if (!this.boss) return null;
+        const target = clamp(Math.round(phaseIndex), 0, 2) as 0 | 1 | 2;
+        if (target === 0) {
+          this.boss.hp = this.boss.maxHp;
+          this.boss.phaseIndex = 0;
+        } else if (target === 1) {
+          this.boss.hp = Math.round(this.boss.maxHp * 0.62);
+          this.boss.phaseIndex = 0;
+        } else {
+          this.boss.hp = Math.round(this.boss.maxHp * 0.28);
+          this.boss.phaseIndex = 1;
+        }
+        this.updateBoss(0.016);
+        this.hudDirty = true;
+        return { phase: this.boss.phaseIndex, bossId: this.boss.def.id };
+      },
+      triggerBoss1Eggs: () => {
+        this.broodEggs = [
+          { id: this.nextEntityId++, x: -0.36, y: 0.24, progress: 0.42 },
+          { id: this.nextEntityId++, x: 0.38, y: 0.18, progress: 0.65 },
+          { id: this.nextEntityId++, x: 0.04, y: -0.38, progress: 0.28 },
+        ];
+        this.hudDirty = true;
+        return { broodEggs: this.broodEggs.length };
+      },
+      triggerBoss3Thermal: () => {
+        this.thermalRing = { radius: 0.48, intensity: 1.0, inhaling: false };
+        this.hudDirty = true;
+        return this.thermalRing;
+      },
+      setVictoryRelicBoss: (bossIdx = 0) => {
+        this.newlyUnlockedRelicBoss = clamp(Math.round(bossIdx), 0, 4);
+        this.earnedStars = 3;
+        this.phase = 'victory';
+        this.notifyUI();
+        return this.newlyUnlockedRelicBoss;
       },
       getPerformance: () => {
         const gov = this.renderer.getQualityGovernor();

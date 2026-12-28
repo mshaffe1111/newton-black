@@ -32,6 +32,11 @@ uniform float uOverdrive;
 uniform float uDanger;
 uniform vec2 uParallax;
 uniform float uLightning;
+uniform float uAudioBass;
+uniform float uAudioMid;
+uniform float uAudioTreble;
+uniform float uBeatPulse;
+uniform float uVistaPulse;
 
 varying vec3 vWorldPos;
 varying vec3 vViewDir;
@@ -92,13 +97,13 @@ vec3 renderAct1Solar(vec2 uv, float elev, float horiz, float energy) {
   // Crisp golden dawn horizon band behind upper cathedral arches
   float dH1 = (uv.y - 0.54) * 4.4;
   float horizonGlow = exp(-(dH1 * dH1));
-  col += lin(vec3(1.00, 0.84, 0.50)) * horizonGlow * (0.34 + energy * 0.20);
+  col += lin(vec3(1.00, 0.84, 0.50)) * horizonGlow * (0.34 + energy * 0.20 + uAudioBass * 0.14 + uBeatPulse * 0.16);
 
   // Radiant offset Mediterranean sun aureole (upper-right sky)
   vec2 sunPos = vec2(0.24 + sin(uTime * 0.12) * 0.025, 0.82);
   float dSun = length((uv - sunPos) * vec2(1.3, 1.0));
-  float mieGlow = exp(-dSun * 3.4) * (0.42 + energy * 0.24);
-  float sunCore = exp(-dSun * 14.0) * 0.55;
+  float mieGlow = exp(-dSun * 3.4) * (0.42 + energy * 0.24 + uBeatPulse * 0.18 + uVistaPulse * 0.26);
+  float sunCore = exp(-dSun * 14.0) * (0.55 + uBeatPulse * 0.22 + uVistaPulse * 0.24);
   col += lin(vec3(1.0, 0.86, 0.52)) * mieGlow + lin(vec3(1.0, 0.96, 0.84)) * sunCore;
 
   // Painterly Venetian ivory-gold cirrus clouds with clean blue sky contrast
@@ -106,18 +111,18 @@ vec3 renderAct1Solar(vec2 uv, float elev, float horiz, float energy) {
   float c = fbm3(cloudUv);
   float cloudMask = smoothstep(0.50, 0.82, c) * smoothstep(0.20, 0.45, uv.y) * smoothstep(0.96, 0.68, uv.y);
   vec3 cloudCol = mix(lin(vec3(1.0, 0.89, 0.68)), lin(vec3(1.0, 0.96, 0.88)), smoothstep(0.55, 0.85, uv.y));
-  col = mix(col, cloudCol, cloudMask * (0.48 + energy * 0.12));
+  col = mix(col, cloudCol * (1.0 + uAudioTreble * 0.12), cloudMask * (0.48 + energy * 0.12));
 
   // Subtle sunlit turquoise lagoon ripples at bottom of screen (replaces flat pale haze!)
   float waterMask = smoothstep(0.32, 0.0, uv.y);
   float rip1 = 0.5 + 0.5 * sin(horiz * 12.0 + uv.y * 28.0 + uTime * 0.7);
   float rip2 = 0.5 + 0.5 * cos(horiz * 8.0 - uv.y * 22.0 - uTime * 0.5);
-  col += lin(vec3(0.96, 0.82, 0.52)) * waterMask * (rip1 * rip2) * (0.22 + energy * 0.14);
+  col += lin(vec3(0.96, 0.82, 0.52)) * waterMask * (rip1 * rip2) * (0.22 + energy * 0.14 + uAudioMid * 0.14 + uBeatPulse * 0.12);
 
   // Diagonal sunlit golden light-veil sweeping gently across the sky
   float rayCoord = (horiz * 1.45 - uv.y * 0.85) * 4.4 + sin(uTime * 0.25) * 0.25;
   float rays = (0.5 + 0.5 * sin(rayCoord)) * (0.5 + 0.5 * sin(rayCoord * 1.7 + 1.1));
-  col += lin(vec3(1.0, 0.86, 0.52)) * rays * (0.08 + energy * 0.14) * smoothstep(0.18, 0.84, uv.y);
+  col += lin(vec3(1.0, 0.86, 0.52)) * rays * (0.08 + energy * 0.14 + uAudioBass * 0.08 + uBeatPulse * 0.10) * smoothstep(0.18, 0.84, uv.y);
 
   return col;
 }
@@ -155,15 +160,15 @@ vec3 renderAct2Monsoon(vec2 uv, float elev, float horiz, float energy) {
   vec3 cloudCol = mix(stormBody, stormSilver, rimFactor * 0.65);
   col = mix(col, cloudCol, cloudDensity * 0.62 * smoothstep(0.14, 0.38, uv.y));
 
-  // Distant electric sheet-lightning inside upper storm deck
+  // Distant electric sheet-lightning inside upper storm deck (+ subtle treble storm rim glint)
   vec2 boltCenter = vec2(-0.18 + sin(floor(uTime * 0.35) * 4.7) * 0.28, 0.80);
   float boltProx = exp(-length((uv - boltCenter) * vec2(1.4, 1.8)) * 3.0);
-  float flash = uLightning * (0.55 + 0.45 * c2) * boltProx;
+  float flash = (uLightning + uAudioTreble * 0.22) * (0.55 + 0.45 * c2) * boltProx;
   col += lin(vec3(0.72, 0.86, 1.00)) * flash * (1.05 + energy * 0.55);
 
-  // Subtle warm vermilion-amber lantern shimmer reflecting in rain-wet lower courtyard
+  // Subtle warm vermilion-amber lantern shimmer reflecting in rain-wet lower courtyard (swells on beat/bass!)
   float lanternBounce = smoothstep(0.32, 0.02, uv.y) * (0.45 + 0.55 * cos(horiz * 6.0 - uTime * 0.6));
-  col += lin(vec3(0.95, 0.44, 0.14)) * lanternBounce * (0.16 + energy * 0.14);
+  col += lin(vec3(0.95, 0.44, 0.14)) * lanternBounce * (0.16 + energy * 0.14 + uAudioBass * 0.14 + uBeatPulse * 0.16);
 
   return col;
 }
@@ -207,14 +212,14 @@ vec3 renderAct3Borealis(vec2 uv, float elev, float horiz, float energy) {
   vec3 c1Col = mix(auroraEmerald, auroraViolet, clamp(dy1 * 4.0 + 0.22, 0.0, 1.0));
   vec3 c2Col = mix(auroraTurquoise, auroraEmerald, 0.5 + 0.5 * sin(horiz * 3.2 + uTime * 0.4));
 
-  float auroraBoost = 0.92 + energy * 0.72;
+  float auroraBoost = 0.92 + energy * 0.72 + uAudioMid * 0.36 + uBeatPulse * 0.42 + uVistaPulse * 0.45;
   col += c1Col * cur1 * 0.85 * auroraBoost;
   col += c2Col * cur2 * 0.65 * auroraBoost;
 
   // Mirrored emerald-turquoise aurora sheen across the lower ice-cathedral floor
   float reflectMask = smoothstep(0.32, 0.0, uv.y);
   float refWave = 0.5 + 0.5 * sin(horiz * 9.0 + uTime * 0.7 + uv.y * 14.0);
-  col += mix(auroraTurquoise, auroraEmerald, refWave) * reflectMask * (0.28 + energy * 0.20);
+  col += mix(auroraTurquoise, auroraEmerald, refWave) * reflectMask * (0.28 + energy * 0.20 + uAudioBass * 0.14 + uBeatPulse * 0.14);
 
   // Subtle polar starlight twinkle in upper zenith above the aurora
   vec2 starCell = floor(vec2(horiz * 38.0, uv.y * 46.0));
@@ -247,18 +252,19 @@ vec3 renderAct4Vermilion(vec2 uv, float elev, float horiz, float energy) {
   col = mix(col, rosePlum, smoothstep(0.66, 0.84, uv.y));
   col = mix(col, duskPlum, smoothstep(0.82, 1.00, uv.y));
 
-  // Monumental glowing stylized horizon sunset disk rising above the aqueducts
+  // Monumental glowing stylized horizon sunset disk rising above the aqueducts (blooms on beat/bass!)
   vec2 sunPos = vec2(0.0, 0.68);
   float dSun = length((uv - sunPos) * vec2(1.18, 1.0));
-  float sunDisk = smoothstep(0.11, 0.088, dSun);
-  float sunHalo = exp(-dSun * 3.8) * (0.58 + energy * 0.35);
+  float sunDisk = smoothstep(0.11 + uBeatPulse * 0.012, 0.088, dSun);
+  float sunHalo = exp(-dSun * (3.8 - uAudioBass * 0.55 - uVistaPulse * 0.45)) * (0.58 + energy * 0.35 + uBeatPulse * 0.28 + uVistaPulse * 0.36);
   col += lin(vec3(1.0, 0.76, 0.38)) * sunHalo;
   col = mix(col, lin(vec3(1.0, 0.94, 0.72)), sunDisk * 0.92);
 
-  // Concentric mirage heat-shimmer ripples on combo / overdrive
-  if (energy > 0.02) {
+  // Concentric mirage heat-shimmer ripples on combo / overdrive / live audio beat
+  float mirageStrength = energy + uAudioMid * 0.35 + uBeatPulse * 0.55;
+  if (mirageStrength > 0.02) {
     float mirage = 0.5 + 0.5 * sin(dSun * 34.0 - uTime * 3.2);
-    col += lin(vec3(1.0, 0.74, 0.38)) * mirage * exp(-dSun * 4.2) * energy * 0.24;
+    col += lin(vec3(1.0, 0.74, 0.38)) * mirage * exp(-dSun * 4.2) * mirageStrength * 0.24;
   }
 
   // Stylized Alto's Odyssey layered sunset clouds with molten-gold undersides
@@ -298,31 +304,33 @@ vec3 renderAct5Eclipse(vec2 uv, float elev, float horiz, float energy) {
 
   vec3 amethyst = lin(vec3(0.46, 0.26, 0.86));
   vec3 silver   = lin(vec3(0.72, 0.78, 0.98));
-  vec3 goldMist = lin(vec3(1.00, 0.86, 0.56));
-  col += mix(amethyst, silver, n2) * ribbon * (0.44 + energy * 0.42);
-  col += mix(amethyst, goldMist, 0.35) * ribbon2 * (0.28 + energy * 0.26);
+  vec3 deepViolet = lin(vec3(0.32, 0.18, 0.72));
+  col += mix(amethyst, silver, n2) * ribbon * (0.44 + energy * 0.42 + uAudioMid * 0.24 + uBeatPulse * 0.26);
+  col += mix(deepViolet, silver, 0.35) * ribbon2 * (0.26 + energy * 0.24 + uAudioBass * 0.18);
 
-  // Subtle distant eclipse skylight aura behind the 3D Eclipse Corona mesh
+  // Tight upper-crown white-gold eclipse halo — strictly confined to the upper Solar Eclipse so lower abyss stays pure deep velvet indigo-black!
   vec2 eclipsePos = vec2(0.0, 0.73);
   vec2 rel = (uv - eclipsePos) * vec2(1.22, 1.0);
   float dEc = length(rel);
   float ang = atan(rel.y, rel.x);
   float streamers = 0.65 + 0.35 * sin(ang * 12.0 + uTime * 0.55) * cos(ang * 7.0 - uTime * 0.35);
-  float wideGlow = exp(-dEc * 4.2) * streamers * (0.38 + energy * 0.32);
-  col += lin(vec3(1.0, 0.90, 0.68)) * wideGlow;
+  float upperCrownMask = smoothstep(0.48, 0.68, uv.y);
+  float wideGlow = exp(-(dEc * dEc) * 26.0) * streamers * upperCrownMask * (0.44 + energy * 0.26 + uAudioBass * 0.20 + uBeatPulse * 0.34 + uVistaPulse * 0.32);
+  col += lin(vec3(1.0, 0.94, 0.78)) * wideGlow;
 
-  // Crisp subtle pinpoint starfield — strictly masked OUT inside the Eclipse Moon zone!
-  float moonClearMask = smoothstep(0.14, 0.22, dEc);
-  vec2 starCell = floor(vec2(horiz * 44.0, uv.y * 56.0));
-  vec2 starF = fract(vec2(horiz * 44.0, uv.y * 56.0)) - 0.5;
+  // Ultra-delicate 1-2px deep-space pinpoint stars strictly in the far outer periphery (ZERO bokeh dots, ZERO specks near the Eclipse Moon!)
+  float moonClearMask = smoothstep(0.24, 0.36, dEc);
+  float outerPeripheryMask = smoothstep(0.26, 0.44, length(vec2(horiz * 1.12, (uv.y - 0.52) * 1.05)));
+  vec2 starCell = floor(vec2(horiz * 58.0, uv.y * 74.0));
+  vec2 starF = fract(vec2(horiz * 58.0, uv.y * 74.0)) - 0.5;
   float h = hash21(starCell);
-  if (h > 0.952) {
-    vec2 jitter = (vec2(hash21(starCell + 7.1), hash21(starCell + 19.3)) - 0.5) * 0.55;
+  if (h > 0.962) {
+    vec2 jitter = (vec2(hash21(starCell + 7.1), hash21(starCell + 19.3)) - 0.5) * 0.52;
     float dStar = length(starF - jitter);
-    float twinkle = 0.62 + 0.38 * sin(uTime * (2.2 + h * 4.0) + h * 40.0);
-    float star = smoothstep(0.10, 0.015, dStar) * twinkle * moonClearMask;
-    vec3 starTint = mix(lin(vec3(0.80, 0.88, 1.0)), lin(vec3(1.0, 0.90, 0.72)), fract(h * 17.0));
-    col += starTint * star * 0.95;
+    float twinkle = 0.58 + 0.42 * sin(uTime * (2.4 + h * 4.2) + h * 40.0);
+    float star = smoothstep(0.055, 0.012, dStar) * twinkle * moonClearMask * outerPeripheryMask;
+    vec3 starTint = mix(lin(vec3(0.84, 0.90, 1.0)), lin(vec3(1.0, 0.93, 0.78)), fract(h * 17.0));
+    col += starTint * star * 0.88;
   }
 
   return col;
@@ -503,6 +511,7 @@ precision mediump float;
 uniform float uTime;
 uniform float uIntensity;
 uniform float uOpacity;
+uniform float uPhase3;
 
 varying vec2 vUv;
 
@@ -540,6 +549,13 @@ void main() {
 
   // Warm burnished gold-bronze leadwork lines
   col = mix(col, vec3(0.42, 0.28, 0.09), lead * 0.82);
+
+  // Animated golden sunlit caustic shimmer sweeping smoothly across the Venetian stained glass
+  float sweepCoord = (p.x * 1.35 - p.y * 0.95) * 2.8 - uTime * 1.05;
+  float dCaustic = sin(sweepCoord);
+  float causticWave = exp(-((dCaustic - 0.72) * (dCaustic - 0.72)) * 18.0);
+  float prismGlint = (0.5 + 0.5 * sin(p.x * 9.0 + p.y * 7.0 + uTime * 1.9)) * causticWave;
+  col += vec3(1.12, 0.90, 0.46) * (causticWave * 0.32 + prismGlint * 0.24) * (1.0 - lead * 0.55);
 
   float discMask = smoothstep(0.96, 0.86, r);
   float alpha = discMask * uOpacity;
@@ -608,6 +624,7 @@ precision mediump float;
 uniform float uTime;
 uniform float uIntensity;
 uniform float uOpacity;
+uniform float uPhase3;
 
 varying vec2 vUv;
 
@@ -632,7 +649,7 @@ void main() {
   float s3 = 0.5 + 0.5 * sin(a * 4.0 + uTime * 0.25);
   float flare = 0.48 + 0.52 * (s1 * 0.5 + s2 * 0.3 + s3 * 0.2);
 
-  float outerCorona = exp(-limbDist * (5.6 - uIntensity * 1.1)) * flare * (1.15 + uIntensity * 0.75);
+  float outerCorona = exp(-limbDist * (7.2 - min(1.2, uIntensity * 0.55))) * flare * (1.10 + min(0.9, uIntensity * 0.52));
 
   // Baily's Bead / Diamond Ring blazing flare at upper-right limb (~48 deg)
   vec2 beadPos = vec2(cos(0.84), sin(0.84)) * (coreRadius + 0.010);
@@ -643,14 +660,27 @@ void main() {
   float spikeV = exp(-abs(bp.x) * 52.0) * exp(-abs(bp.y) * 4.6);
   float spikes = (spikeH + spikeV) * (1.05 + uIntensity * 0.85);
 
-  vec3 whiteGold = vec3(1.15, 1.05, 0.82);
-  vec3 warmGold  = vec3(0.98, 0.68, 0.24);
-  vec3 amethyst  = vec3(0.42, 0.26, 0.92);
+  // Secondary opposite-cusp Diamond-Ring flare igniting during Boss 5 Phase 3 Totality!
+  if (uPhase3 > 0.01) {
+    vec2 bead2Pos = vec2(cos(3.98), sin(3.98)) * (coreRadius + 0.010);
+    float dBead2 = length(p - bead2Pos);
+    float diamond2 = exp(-dBead2 * 16.0) * (1.85 + uIntensity * 0.90) * uPhase3;
+    vec2 bp2 = p - bead2Pos;
+    float s2H = exp(-abs(bp2.y) * 54.0) * exp(-abs(bp2.x) * 4.8);
+    float s2V = exp(-abs(bp2.x) * 54.0) * exp(-abs(bp2.y) * 4.8);
+    float spikes2 = (s2H + s2V) * (0.95 + uIntensity * 0.70) * uPhase3;
+    diamond += diamond2;
+    spikes += spikes2;
+  }
+
+  vec3 whiteGold = vec3(1.20, 1.10, 0.90);
+  vec3 warmGold  = vec3(1.02, 0.82, 0.48);
+  vec3 amethyst  = vec3(0.46, 0.28, 0.96);
 
   vec3 coronaCol = whiteGold * (innerRing + diamond + spikes * 0.95);
-  coronaCol += mix(warmGold, amethyst, smoothstep(0.06, 0.44, limbDist)) * outerCorona;
+  coronaCol += mix(warmGold, amethyst, smoothstep(0.05, 0.32, limbDist)) * outerCorona;
 
-  float edgeFade = smoothstep(0.98, 0.66, r);
+  float edgeFade = smoothstep(0.96, 0.62, r);
   float coronaAlpha = clamp((innerRing * 0.95 + outerCorona * 0.82 + diamond + spikes * 0.75) * edgeFade, 0.0, 1.0);
 
   // Composite 100% opaque pitch-black velvet core over corona
@@ -714,66 +744,276 @@ void main() {
 `;
 
 // =============================================================================
-// All-Act Soft Translucent Bokeh Light Motes (NEVER harsh white snow dots!)
+// Act 2 Wind-Swaying Crimson-Gold Silk Temple Banner Shader (GPU Cloth Billow)
 // =============================================================================
 
-export const BOKEH_MOTE_VERTEX_SHADER = /* glsl */ `
+export const SILK_BANNER_VERTEX_SHADER = /* glsl */ `
 precision mediump float;
 
-attribute float aScale;
-attribute float aPhase;
-attribute vec3 aDrift;
-
 uniform float uTime;
-uniform float uIntensity;
-uniform float uSizeMul;
+uniform float uWind;
+uniform float uPhase;
 
-varying float vAlpha;
-varying float vWarmth;
+varying vec2 vUv;
+varying float vRipple;
 
 void main() {
+  vUv = uv;
   vec3 p = position;
-  float t = uTime * (0.45 + aDrift.y * 0.25) + aPhase;
-
-  p.x += sin(t * 0.85 + aPhase) * aDrift.x;
-  p.y += mod(uTime * (0.28 + aDrift.y * 0.18) + aPhase * 2.0, 8.0) - 4.0;
-  p.z += cos(t * 0.72 + aPhase * 1.3) * aDrift.z;
-
-  vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
-  gl_Position = projectionMatrix * mvPos;
-
-  float depthScale = 220.0 / max(2.5, -mvPos.z);
-  gl_PointSize = clamp(aScale * uSizeMul * (1.0 + uIntensity * 0.35) * depthScale, 4.0, 42.0);
-
-  vAlpha = (0.48 + 0.52 * sin(uTime * 1.4 + aPhase * 3.1));
-  vWarmth = fract(aPhase * 0.731);
+  // Pin top edge (uv.y = 1.0) rigidly to the copper pagoda rod; flutter freely toward lower hem (uv.y = 0.0)
+  float hang = 1.0 - clamp(uv.y, 0.0, 1.0);
+  float flutter = hang * hang;
+  float wave = sin(hang * 6.2 - uTime * (3.6 + uWind * 1.4) + uPhase) * (0.14 + uWind * 0.10)
+             + cos(hang * 11.0 - uTime * 5.2 + uPhase * 1.7) * 0.04;
+  p.z += wave * flutter;
+  p.x += (0.09 + uWind * 0.08 + wave * 0.35) * flutter;
+  vRipple = wave;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
 }
 `;
 
-export const BOKEH_MOTE_FRAGMENT_SHADER = /* glsl */ `
+export const SILK_BANNER_FRAGMENT_SHADER = /* glsl */ `
 precision mediump float;
 
-uniform vec3 uColorA;
-uniform vec3 uColorB;
-uniform float uOpacity;
 uniform float uIntensity;
 
-varying float vAlpha;
-varying float vWarmth;
+varying vec2 vUv;
+varying float vRipple;
 
 void main() {
-  vec2 c = gl_PointCoord * 2.0 - 1.0;
-  float r = length(c);
+  // Swallowtail V-notch cutout at the bottom of the temple banner
+  float notch = 0.14 * (1.0 - abs(vUv.x * 2.0 - 1.0));
+  if (vUv.y < notch) discard;
+
+  // Imperial crimson silk + woven gilded gold border trim & center diamond emblem
+  vec3 crimsonDeep = vec3(0.36, 0.035, 0.06);
+  vec3 crimsonLit  = vec3(0.68, 0.09, 0.12);
+  vec3 wovenGold   = vec3(0.95, 0.72, 0.24);
+
+  float sheen = clamp(0.5 + vRipple * 2.4, 0.0, 1.0);
+  vec3 col = mix(crimsonDeep, crimsonLit, sheen);
+
+  float edgeX = min(vUv.x, 1.0 - vUv.x);
+  float border = smoothstep(0.11, 0.06, edgeX) + smoothstep(0.06, 0.02, abs(vUv.y - 0.90));
+  vec2 ep = vec2((vUv.x - 0.5) * 1.6, (vUv.y - 0.56) * 2.6);
+  float diamond = smoothstep(0.24, 0.18, abs(ep.x) + abs(ep.y)) * (1.0 - smoothstep(0.12, 0.08, abs(ep.x) + abs(ep.y)));
+  float goldMask = clamp(border + diamond * 0.9, 0.0, 1.0);
+
+  col = mix(col, wovenGold * (1.0 + uIntensity * 0.45), goldMask * 0.92);
+  gl_FragColor = vec4(col * (1.0 + uIntensity * 0.28), 0.95);
+}
+`;
+
+// =============================================================================
+// Act 3 Faceted Translucent Crystal Spire Shader with Ascending Specular Pulse
+// =============================================================================
+
+export const CRYSTAL_SPIRE_VERTEX_SHADER = /* glsl */ `
+precision mediump float;
+
+varying vec3 vWorldNormal;
+varying vec3 vViewDir;
+varying float vLocalY;
+
+void main() {
+  vLocalY = position.y;
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWorldNormal = normalize(mat3(modelMatrix) * normal);
+  vViewDir = normalize(cameraPosition - wp.xyz);
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+export const CRYSTAL_SPIRE_FRAGMENT_SHADER = /* glsl */ `
+precision mediump float;
+
+uniform float uTime;
+uniform float uBeatPulse;
+uniform float uIntensity;
+uniform vec3 uBaseColor;
+uniform vec3 uEmissiveColor;
+uniform float uPhase;
+
+varying vec3 vWorldNormal;
+varying vec3 vViewDir;
+varying float vLocalY;
+
+void main() {
+  vec3 N = normalize(vWorldNormal);
+  vec3 V = normalize(vViewDir);
+  vec3 L1 = normalize(vec3(0.45, 0.82, 0.36));
+  vec3 L2 = normalize(vec3(-0.62, 0.54, -0.58));
+
+  float diff = max(0.0, dot(N, L1)) * 0.68 + max(0.0, dot(N, L2)) * 0.34;
+  vec3 H1 = normalize(L1 + V);
+  float spec = pow(max(0.0001, dot(N, H1)), 28.0) * 0.85;
+  float fresnel = pow(max(0.0001, 1.0 - abs(dot(N, V))), 2.6);
+
+  // Iridescent cyan-silver-violet specular pulse climbing smoothly UP the faceted crystal spire on beatPulse!
+  float normY = clamp((vLocalY + 2.2) / 5.4, 0.0, 1.0);
+  float wavePos = fract(uTime * 0.44 + uPhase);
+  float dPulse = (normY - wavePos) * 5.2;
+  float pulseBand = exp(-(dPulse * dPulse)) * (0.45 + uBeatPulse * 1.15 + uIntensity * 0.55);
+
+  vec3 prismSilver = mix(vec3(0.32, 0.98, 1.00), vec3(0.92, 0.96, 1.00), 0.5 + 0.5 * sin(normY * 9.0 + uTime * 2.2));
+  vec3 col = uBaseColor * (0.34 + diff * 0.82) + uEmissiveColor * (0.42 + uIntensity * 0.36);
+  col += prismSilver * (fresnel * 0.65 + spec + pulseBand * 0.95);
+
+  gl_FragColor = vec4(col, 0.84);
+}
+`;
+
+// =============================================================================
+// Act 4 Monument Valley Inset Gilded Sun Medallion Shader
+// =============================================================================
+
+export const SUN_MEDALLION_VERTEX_SHADER = /* glsl */ `
+precision mediump float;
+
+varying vec2 vUv;
+
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+export const SUN_MEDALLION_FRAGMENT_SHADER = /* glsl */ `
+precision mediump float;
+
+uniform float uTime;
+uniform float uIntensity;
+
+varying vec2 vUv;
+
+void main() {
+  vec2 p = vUv * 2.0 - 1.0;
+  float r = length(p);
   if (r > 1.0) discard;
 
-  float softDisc = smoothstep(1.0, 0.15, r);
-  float dBokeh = (r - 0.68) * 6.0;
-  float bokehRim = exp(-(dBokeh * dBokeh)) * 0.55;
-  float core     = exp(-r * r * 5.0) * 0.60;
+  float a = atan(p.y, p.x);
+  float rays = 0.5 + 0.5 * cos(a * 8.0 + uTime * 0.25);
+  float ring = smoothstep(0.08, 0.02, abs(r - 0.72));
+  float core = smoothstep(0.36, 0.18, r);
 
-  vec3 col = mix(uColorA, uColorB, vWarmth) * (1.0 + uIntensity * 0.45);
-  float alpha = (softDisc * 0.36 + bokehRim + core * 0.45) * vAlpha * uOpacity;
-  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.76));
+  vec3 deepAmber = vec3(0.42, 0.14, 0.10);
+  vec3 warmGold  = vec3(0.98, 0.68, 0.24);
+  vec3 sunWhite  = vec3(1.12, 0.92, 0.56);
+
+  vec3 col = mix(deepAmber, warmGold, clamp(rays * 0.65 + ring, 0.0, 1.0));
+  col = mix(col, sunWhite, core);
+  float alpha = smoothstep(0.98, 0.86, r);
+  gl_FragColor = vec4(col * (1.05 + uIntensity * 0.55), alpha);
+}
+`;
+
+// =============================================================================
+// Per-World Enriched Signature Atmosphere Veil Shader (1 Draw Call / Active Act)
+// Mode 0: Act 1 Mediterranean gilded cirrus cloud wisps
+// Mode 1: Act 2 Slanted misty monsoon rain-sheen curtain
+// Mode 2: Act 3 Drifting arctic aurora ice-glint micro-diamonds
+// Mode 3: Act 4 Warm golden desert shimmer dust ribbons
+// Mode 4: Act 5 Swirling astral starlight nebula dust ring
+// =============================================================================
+
+export const ATMOSPHERE_VEIL_VERTEX_SHADER = /* glsl */ `
+precision mediump float;
+
+varying vec2 vUv;
+
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+export const ATMOSPHERE_VEIL_FRAGMENT_SHADER = /* glsl */ `
+precision mediump float;
+
+uniform float uTime;
+uniform float uMode; // 0=Act1, 1=Act2, 2=Act3, 3=Act4, 4=Act5
+uniform float uOpacity;
+uniform float uAudioPulse;
+uniform vec3 uColorA;
+uniform vec3 uColorB;
+
+varying vec2 vUv;
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.5);
+  return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+    mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+void main() {
+  // Smooth feathered edges -> ZERO quad borders anywhere!
+  float xFade = pow(max(0.0001, sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265)), 1.7);
+  float yFade = pow(max(0.0001, sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265)), 1.6);
+  float edgeMask = xFade * yFade;
+
+  float pattern = 0.0;
+  float tintMix = vUv.y;
+
+  if (uMode < 0.5) {
+    // Act 1: Sunlit Mediterranean gilded cirrus wisps drifting gracefully
+    vec2 p = vec2(vUv.x * 5.2 + uTime * 0.055, vUv.y * 3.4);
+    float n1 = vnoise(p);
+    float n2 = vnoise(p * 2.1 - vec2(uTime * 0.03, 0.4));
+    pattern = smoothstep(0.46, 0.84, n1 * 0.65 + n2 * 0.35);
+    tintMix = smoothstep(0.2, 0.85, n2);
+  } else if (uMode < 1.5) {
+    // Act 2: Slanted misty rain-sheen veil catching lantern & storm glow
+    vec2 p = vec2(vUv.x * 16.0 + vUv.y * 5.5, vUv.y * 3.2 + uTime * 1.45);
+    float sheet = vnoise(p) * 0.7 + vnoise(p * 2.3 + vec2(1.4, uTime * 0.9)) * 0.3;
+    pattern = smoothstep(0.42, 0.84, sheet);
+    tintMix = smoothstep(0.15, 0.85, vUv.y);
+  } else if (uMode < 2.5) {
+    // Act 3: Drifting arctic aurora ice-glint crystalline micro-sparks
+    vec2 grid = vec2(vUv.x * 26.0 + uTime * 0.25, vUv.y * 12.0 - uTime * 0.18);
+    vec2 cell = floor(grid);
+    vec2 f = fract(grid) - 0.5;
+    float h = hash21(cell);
+    float twinkle = 0.45 + 0.55 * sin(uTime * (2.6 + h * 4.2) + h * 31.0);
+    float d = abs(f.x) + abs(f.y); // crisp diamond ice facet!
+    float glint = smoothstep(0.24, 0.03, d) * step(0.68, h) * twinkle;
+    float mist = smoothstep(0.48, 0.86, vnoise(vec2(vUv.x * 5.0 - uTime * 0.08, vUv.y * 3.0))) * 0.32;
+    pattern = clamp(glint + mist, 0.0, 1.0);
+    tintMix = fract(h * 7.3);
+  } else if (uMode < 3.5) {
+    // Act 4: Layered drifting rose-apricot Monument Valley sunset cloud ribbons
+    float wave1 = sin(vUv.x * 7.5 + uTime * 0.42) * 0.13;
+    float wave2 = cos(vUv.x * 11.0 - uTime * 0.28 + 1.6) * 0.10;
+    float dB1 = (vUv.y - 0.56 + wave1) * 4.0;
+    float dB2 = (vUv.y - 0.34 + wave2) * 4.8;
+    float band1 = exp(-(dB1 * dB1));
+    float band2 = exp(-(dB2 * dB2)) * 0.72;
+    float grain1 = vnoise(vec2(vUv.x * 8.5 - uTime * 0.26, vUv.y * 4.8));
+    float grain2 = vnoise(vec2(vUv.x * 12.0 + uTime * 0.19, vUv.y * 6.0 + 2.3));
+    pattern = clamp(band1 * smoothstep(0.26, 0.78, grain1) + band2 * smoothstep(0.30, 0.80, grain2), 0.0, 1.0);
+    tintMix = smoothstep(0.20, 0.82, grain1 * 0.65 + vUv.y * 0.35);
+  } else {
+    // Act 5: Deep swirling astral nebula dust wisps
+    vec2 p = vec2(vUv.x * 6.0 - uTime * 0.09, vUv.y * 4.2);
+    float n1 = vnoise(p);
+    float n2 = vnoise(p * 2.2 + vec2(n1 * 1.6, uTime * 0.06));
+    pattern = smoothstep(0.44, 0.86, n2);
+    tintMix = smoothstep(0.25, 0.85, n1);
+  }
+
+  vec3 col = mix(uColorA, uColorB, tintMix) * (1.05 + uAudioPulse * 0.55);
+  float alpha = edgeMask * pattern * uOpacity * (1.0 + uAudioPulse * 0.48);
+  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.72));
 }
 `;
 
@@ -798,6 +1038,11 @@ export function createWorldSkyMaterial(): THREE.ShaderMaterial {
       uDanger: { value: 0 },
       uParallax: { value: new THREE.Vector2(0, 0) },
       uLightning: { value: 0 },
+      uAudioBass: { value: 0 },
+      uAudioMid: { value: 0 },
+      uAudioTreble: { value: 0 },
+      uBeatPulse: { value: 0 },
+      uVistaPulse: { value: 0 },
     },
   });
 }

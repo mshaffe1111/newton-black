@@ -258,3 +258,22 @@ export function computeChamberStars(
   }
   return stars;
 }
+
+/**
+ * Live mid-match 3-star Par milestone calculator (0.55x / 1.0x / 1.55x parScore)
+ * powering the campaign HUD star pips & ascending golden star-bell chimes.
+ */
+export function computeLiveStarProgress(
+  score: number,
+  parScore: number
+): { liveStars: 0 | 1 | 2 | 3; nextStarScore: number | null } {
+  const s = Math.max(0, Math.round(score));
+  const par = Math.max(100, parScore);
+  const t1 = Math.round(par * 0.55);
+  const t2 = Math.round(par * 1.0);
+  const t3 = Math.round(par * 1.55);
+  if (s >= t3) return { liveStars: 3, nextStarScore: null };
+  if (s >= t2) return { liveStars: 2, nextStarScore: t3 };
+  if (s >= t1) return { liveStars: 1, nextStarScore: t2 };
+  return { liveStars: 0, nextStarScore: t1 };
+}

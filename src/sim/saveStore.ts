@@ -2,6 +2,23 @@ import { CHAMBERS } from '../contracts/catalog';
 import type { AudioSettings, ChamberId, QualityTier, SaveData, ThemeId } from '../contracts/types';
 
 const STORAGE_KEY = 'newton_black_save_v1';
+const GYRO_STORAGE_KEY = 'newton_black_gyro_v1';
+
+export function loadGyroEnabled(): boolean {
+  try {
+    return window.localStorage.getItem(GYRO_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function persistGyroEnabled(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(GYRO_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage errors in restricted webviews
+  }
+}
 
 /**
  * Unlocks the opening showcase chamber (chamberInAct === 1) of all 5 Worlds on a fresh save

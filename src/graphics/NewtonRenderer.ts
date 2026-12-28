@@ -28,7 +28,7 @@ import { THEMES } from '../contracts/catalog';
 import { QualityGovernor } from '../sim/qualityGovernor';
 import { GpuOpticalFluid } from './gpuFluid';
 import { ShatterDebrisSystem } from './shatterPhysics';
-import { WorldEnvironmentSystem, type ActSkyPalette } from './worldEnvironments';
+import { WorldEnvironmentSystem, type ActSkyPalette, type WorldIntensityState } from './worldEnvironments';
 import { createThinFilmMaterial } from './shaders/thinFilmShader';
 import { createCausticsMaterial } from './shaders/causticsShader';
 
@@ -39,6 +39,97 @@ const MAX_PARTICLES = 360;
 const MAX_PULSES = 12;
 const MAX_STITCHES = 10;
 const MAX_DEEP_SHADOWS = 96;
+const MAX_BUBBLES = 10;
+const MAX_LASSO_SEGS = 48;
+const MAX_SILK_FILAMENTS = 8;
+const MAX_SOLAR_BEAMS = 6;
+const MAX_RIVAL_TRAIL_SEGS = 28;
+const MAX_BUBBLE_CHAINS = 6;
+const MAX_BROOD_EGGS = 6;
+
+export interface BroodEgg {
+  id: number;
+  x: number;
+  y: number;
+  progress: number;
+}
+
+export interface ThermalRingState {
+  radius: number;
+  intensity: number;
+  inhaling: boolean;
+}
+
+export interface BubbleChainArc {
+  x1: number;
+  y1: number;
+  z1: number;
+  x2: number;
+  y2: number;
+  z2: number;
+  life: number;
+}
+
+const BOSS_RELIC_KEYS = [
+  'boss_broodmother',
+  'boss_helios',
+  'boss_lung',
+  'boss_sovereign',
+  'boss_absolute_zero',
+] as const;
+
+const BOSS_RELIC_FRAMING: ReadonlyArray<{ scale: number; centerY: number }> = [
+  { scale: 0.92, centerY: 0.733 }, // 0: Capillary Broodmother
+  { scale: 0.94, centerY: 0.780 }, // 1: Prism Helios
+  { scale: 1.06, centerY: 0.800 }, // 2: Glassblower's Lung
+  { scale: 0.90, centerY: 0.916 }, // 3: Rival Sovereign
+  { scale: 0.90, centerY: 0.920 }, // 4: NEWTON BLACK
+];
+
+export interface SoapBubbleCage {
+  id: number;
+  x: number;
+  y: number;
+  altitude: number;
+  radius: number;
+  age: number;
+  maxLife: number;
+  trappedEnemyIds: number[];
+  hue: number;
+  popping: boolean;
+}
+
+export interface AudioFftBands {
+  bass: number;
+  mid: number;
+  treble: number;
+  energy: number;
+  beatPulse: number;
+}
+
+export interface SilkFilament {
+  id: number;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  cutProgress: number;
+}
+
+export interface SolarBeamHazard {
+  angle: number;
+  width: number;
+  intensity: number;
+}
+
+export interface RivalStylusState {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  active: boolean;
+  trail: Vec2[];
+}
 
 const FRAME_SHAPE_INDEX: Record<FrameShape, number> = {
   circle: 0,
@@ -49,12 +140,18 @@ const FRAME_SHAPE_INDEX: Record<FrameShape, number> = {
   crucible: 5,
 };
 
-const ENEMY_MODEL_KEYS: Record<EnemyKind, string> = {
+const ENEMY_MODEL_KEYS: Record<string, string> = {
   capillary_spider: 'enemy_spider',
   meniscus_leech: 'enemy_leech',
   prism_sentinel: 'enemy_sentinel',
   rival_skimmer: 'enemy_skimmer',
   thermal_mite: 'enemy_mite',
+  wave_manta: 'enemy_manta',
+  manta: 'enemy_manta',
+  silk_weaver: 'enemy_weaver',
+  weaver: 'enemy_weaver',
+  dew_mimic: 'enemy_mimic',
+  mimic: 'enemy_mimic',
 };
 
 const ALL_MODEL_KEYS = [
@@ -73,6 +170,9 @@ const ALL_MODEL_KEYS = [
   'enemy_sentinel',
   'enemy_skimmer',
   'enemy_mite',
+  'enemy_manta',
+  'enemy_weaver',
+  'enemy_mimic',
   'boss_broodmother',
   'boss_helios',
   'boss_lung',
@@ -102,10 +202,27 @@ type ExtendedRenderFrameData = RenderFrameData & {
   previewActIndex?: number | null;
   mode?: string;
   isVictoryMode?: boolean;
+  isZenMode?: boolean;
   zoneActive?: boolean;
   feverProgress?: number;
   combo?: number;
   focalSpot?: { x: number; y: number; radius: number } | null;
+  bubbles?: SoapBubbleCage[];
+  lassoPreview?: Vec2[];
+  audioBands?: AudioFftBands;
+  relicPreviewBoss?: number | null;
+  relicOrbit?: { yaw: number; pitch: number };
+  silkFilaments?: SilkFilament[];
+  solarBeams?: SolarBeamHazard[];
+  rivalStylus?: RivalStylusState | null;
+  gateAngle?: number;
+  catenoidBreath?: number;
+  bossPhase?: number;
+  vistaPulse?: number;
+  bubbleChainArcs?: BubbleChainArc[];
+  lassoGlow?: { x: number; y: number; radius: number; strength: number } | null;
+  broodEggs?: BroodEgg[];
+  thermalRing?: ThermalRingState | null;
 };
 
 const ACT_ID_TO_INDEX: Record<ActId, number> = {
@@ -264,7 +381,7 @@ interface EnemyCeramicPalette {
 }
 
 // Deep Saturated Museum Jewels with Bright Gold/Platinum Rims (0.05s pop across ALL 5 bright & dark worlds!)
-const ENEMY_CERAMIC_PALETTES: Record<EnemyKind, EnemyCeramicPalette> = {
+const ENEMY_CERAMIC_PALETTES: Record<string, EnemyCeramicPalette> = {
   // Deep Imperial Ruby-Crimson Strider + Bright Gold Accents
   capillary_spider: {
     bodyHex: '#a80d30',
@@ -320,7 +437,43 @@ const ENEMY_CERAMIC_PALETTES: Record<EnemyKind, EnemyCeramicPalette> = {
     limbRoughness: 0.22,
     trimHex: '#ffd264',
   },
+  // Wave-Surfer Manta: Royal Ultramarine-Sapphire + Gilded Origami Wings
+  wave_manta: {
+    bodyHex: '#0f3cc4',
+    bodyEmissive: '#051854',
+    bodyMetalness: 0.60,
+    bodyRoughness: 0.14,
+    limbHex: '#ffd868',
+    limbMetalness: 0.95,
+    limbRoughness: 0.14,
+    trimHex: '#fff0bc',
+  },
+  // Silk Weaver: Deep Imperial Jade-Emerald + Burnished Gold Loom Crown
+  silk_weaver: {
+    bodyHex: '#0a7554',
+    bodyEmissive: '#03291d',
+    bodyMetalness: 0.45,
+    bodyRoughness: 0.15,
+    limbHex: '#ffd466',
+    limbMetalness: 0.94,
+    limbRoughness: 0.16,
+    trimHex: '#ffebaa',
+  },
+  // Dew Mimic: Gleaming Dew Gold Shell + Imperial Ruby Crystal Jaws
+  dew_mimic: {
+    bodyHex: '#f2c458',
+    bodyEmissive: '#422c06',
+    bodyMetalness: 0.94,
+    bodyRoughness: 0.14,
+    limbHex: '#c90e38',
+    limbMetalness: 0.48,
+    limbRoughness: 0.12,
+    trimHex: '#ffe696',
+  },
 };
+ENEMY_CERAMIC_PALETTES.manta = ENEMY_CERAMIC_PALETTES.wave_manta;
+ENEMY_CERAMIC_PALETTES.weaver = ENEMY_CERAMIC_PALETTES.silk_weaver;
+ENEMY_CERAMIC_PALETTES.mimic = ENEMY_CERAMIC_PALETTES.dew_mimic;
 interface ConservatoryThemePalette {
   bgFog: string;
   keyLight: string;
@@ -438,17 +591,29 @@ interface EnemyVisual {
   kind: EnemyKind;
   root: THREE.Group;
   model: THREE.Group;
+  wakeMesh: THREE.Mesh;
   wakeMat: THREE.ShaderMaterial;
   coreMats: THREE.ShaderMaterial[];
   gaitPhase: number;
 }
 
-const ENEMY_PRISM_COLORS: Record<EnemyKind, { deep: string; edge: string }> = {
+interface BubbleSlot {
+  mesh: THREE.Mesh;
+  mat: THREE.ShaderMaterial;
+}
+
+const ENEMY_PRISM_COLORS: Record<string, { deep: string; edge: string }> = {
   capillary_spider: { deep: '#4a0616', edge: '#ff325e' },
   meniscus_leech: { deep: '#3c1404', edge: '#ffae28' },
   prism_sentinel: { deep: '#062654', edge: '#28ebff' },
   rival_skimmer: { deep: '#320642', edge: '#ff56ec' },
   thermal_mite: { deep: '#042e20', edge: '#2effb4' },
+  wave_manta: { deep: '#05245c', edge: '#38f2ff' },
+  manta: { deep: '#05245c', edge: '#38f2ff' },
+  silk_weaver: { deep: '#063220', edge: '#ffe468' },
+  weaver: { deep: '#063220', edge: '#ffe468' },
+  dew_mimic: { deep: '#420412', edge: '#ff2e58' },
+  mimic: { deep: '#420412', edge: '#ff2e58' },
 };
 
 const BOSS_PRISM_COLORS: Record<string, { deep: string; edge: string }> = {
@@ -479,6 +644,59 @@ function createArmorCrystalGeometry(): THREE.BufferGeometry {
     const p1 = ring[(i + 1) % 4];
     pushTri(top, p1, p0);
     pushTri(bot, p0, p1);
+  }
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  geom.computeVertexNormals();
+  return geom;
+}
+
+/** Pure BufferGeometry sculpted 3D fountain-pen calligraphy nib for Boss 4 Rival Sovereign */
+function createRivalNibGeometry(): THREE.BufferGeometry {
+  const tip: [number, number, number] = [0, -0.44, 0];
+  const crown: [number, number, number] = [0, 0.56, 0];
+  const ring: Array<[number, number, number]> = [
+    [0.14, 0.04, 0],
+    [0, 0.08, 0.09],
+    [-0.14, 0.04, 0],
+    [0, 0.08, -0.09],
+  ];
+  const verts: number[] = [];
+  const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+    verts.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+  };
+  for (let i = 0; i < 4; i++) {
+    const p0 = ring[i];
+    const p1 = ring[(i + 1) % 4];
+    pushTri(crown, p1, p0);
+    pushTri(tip, p0, p1);
+  }
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  geom.computeVertexNormals();
+  return geom;
+}
+
+/** Pure BufferGeometry sculpted translucent crystal gate prism blade for Act 3 Borealis */
+function createPrismGateBladeGeometry(): THREE.BufferGeometry {
+  const pts: Array<[number, number, number]> = [
+    [-0.58, 0.0, 0.0],
+    [0.58, 0.0, 0.0],
+    [0.44, 0.24, 0.055],
+    [-0.44, 0.24, 0.055],
+    [0.44, 0.24, -0.055],
+    [-0.44, 0.24, -0.055],
+    [0.0, 0.36, 0.0],
+  ];
+  const tris: Array<[number, number, number]> = [
+    [0, 1, 2], [0, 2, 3],
+    [1, 0, 5], [1, 5, 4],
+    [3, 2, 6], [2, 4, 6], [4, 5, 6], [5, 3, 6],
+    [1, 4, 2], [0, 3, 5],
+  ];
+  const verts: number[] = [];
+  for (const [ia, ib, ic] of tris) {
+    verts.push(...pts[ia], ...pts[ib], ...pts[ic]);
   }
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
@@ -999,6 +1217,307 @@ void main() {
 `;
 
 // =============================================================================
+// Floating 3D Iridescent Thin-Film Soap Bubble Cage Shader (Geodesic Icosahedron)
+// Physically wobbles in spherical harmonics, reflects overhead skylights,
+// crystal-clear center so trapped jewel enemies shine inside, rainbow Fresnel rim,
+// and pulsing molten-gold equatorial tap cue!
+// =============================================================================
+const BUBBLE_CAGE_VERT = /* glsl */ `
+precision highp float;
+uniform float uTime;
+uniform float uHue;
+uniform float uPop;
+uniform float uBeatPulse;
+varying vec3 vWorldPos;
+varying vec3 vWorldNormal;
+varying vec3 vLocalPos;
+
+void main() {
+  vec3 p = position;
+  float ph = uHue * 6.2831853;
+  float w1 = sin(p.x * 3.8 + uTime * 3.6 + ph) * cos(p.y * 4.0 - uTime * 3.1);
+  float w2 = sin((p.z - p.x) * 5.4 + uTime * 4.9 - ph) * 0.5;
+  float wobbleAmp = (0.044 + uBeatPulse * 0.026 + uPop * 0.055);
+  float disp = (w1 * 0.68 + w2 * 0.32) * wobbleAmp;
+
+  vec3 displaced = p * (1.0 + disp + uPop * 0.14);
+  displaced.y *= 1.0 - 0.032 * sin(uTime * 4.4 + ph);
+  vLocalPos = p;
+
+  // Perturbed analytic surface normal for liquid-glass reflection shimmer
+  vec3 gradW = vec3(
+    cos(p.x * 3.8 + uTime * 3.6 + ph) * cos(p.y * 4.0 - uTime * 3.1),
+    -sin(p.x * 3.8 + uTime * 3.6 + ph) * sin(p.y * 4.0 - uTime * 3.1),
+    cos((p.z - p.x) * 5.4 + uTime * 4.9 - ph) * 0.5
+  ) * wobbleAmp * 2.2;
+  vec3 localN = normalize(normal - gradW);
+
+  vec4 wp = modelMatrix * vec4(displaced, 1.0);
+  vWorldPos = wp.xyz;
+  vWorldNormal = normalize(mat3(modelMatrix) * localN);
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+const BUBBLE_CAGE_FRAG = /* glsl */ `
+precision highp float;
+uniform float uTime;
+uniform float uHue;
+uniform float uPop;
+uniform float uHasTrapped;
+uniform float uBeatPulse;
+uniform vec3 uSkyTop;
+uniform vec3 uSkyHorizon;
+varying vec3 vWorldPos;
+varying vec3 vWorldNormal;
+varying vec3 vLocalPos;
+
+void main() {
+  vec3 N = normalize(vWorldNormal);
+  vec3 V = normalize(cameraPosition - vWorldPos);
+  float NdotV = clamp(abs(dot(N, V)), 0.02, 1.0);
+  float oneMinus = max(0.0, 1.0 - NdotV);
+  float fresnel = oneMinus * oneMinus * sqrt(oneMinus);
+
+  // Swirling soap-film thin-film rainbow interference across the curved glass shell
+  float filmPhase =
+    NdotV * 6.8 +
+    uHue * 6.2831853 +
+    sin(vLocalPos.y * 5.0 - uTime * 2.5 + vLocalPos.x * 3.6) * 1.15 +
+    cos(vLocalPos.z * 4.4 + uTime * 2.0) * 0.85;
+  vec3 rainbow = vec3(
+    0.58 + 0.42 * sin(filmPhase),
+    0.58 + 0.42 * sin(filmPhase + 2.094395),
+    0.64 + 0.36 * sin(filmPhase + 4.18879)
+  );
+
+  // Dual overhead conservatory skylight catchlights + reflected sky tint
+  vec3 R = reflect(-V, N);
+  vec3 skyRefl = mix(uSkyHorizon, uSkyTop, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
+  vec3 L1 = normalize(vec3(3.4, 7.6, 3.8));
+  vec3 L2 = normalize(vec3(-4.2, 5.2, -3.4));
+  float specKey = pow(max(dot(N, normalize(L1 + V)), 0.0), 120.0);
+  float specRim = pow(max(dot(N, normalize(L2 + V)), 0.0), 56.0);
+  float skyWindow = smoothstep(0.58, 0.90, dot(N, normalize(vec3(-0.34, 0.84, 0.40))));
+
+  // Pulsing molten-gold equatorial tap-target halo when enemies are caged inside!
+  float eq = vLocalPos.y;
+  float tapBand = exp(-eq * eq * 42.0) * uHasTrapped * (0.58 + 0.42 * sin(uTime * 8.4 + uBeatPulse * 3.0));
+  vec3 goldTap = vec3(1.25, 0.94, 0.42) * tapBand * (0.48 + fresnel * 0.90);
+
+  vec3 iridescentShell = mix(skyRefl * 0.65, rainbow * 1.18, 0.62 + fresnel * 0.32);
+  vec3 col =
+    iridescentShell * (0.34 + fresnel * 1.18 + uBeatPulse * 0.16) +
+    vec3(1.0, 0.98, 0.92) * (specKey * 1.65 + skyWindow * 0.48) +
+    vec3(0.76, 0.94, 1.0) * specRim * 0.72 +
+    goldTap +
+    vec3(1.15, 1.08, 1.25) * uPop * 0.55;
+
+  // Crystal-clear center (0.11) so trapped deep-jewel creatures shine vividly -> iridescent rim (0.90)!
+  float alpha = clamp(
+    0.11 + fresnel * 0.80 + specKey * 0.58 + skyWindow * 0.22 + tapBand * 0.30 + uPop * 0.25,
+    0.0,
+    0.95
+  );
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
+// Live Luminous 3D Lasso Loop Preview Ribbon
+const LASSO_RIBBON_VERT = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const LASSO_RIBBON_FRAG = /* glsl */ `
+precision highp float;
+uniform float uTime;
+uniform float uClosing;
+uniform float uOpacity;
+varying vec2 vUv;
+void main() {
+  if (uOpacity <= 0.005) discard;
+  float across = abs(vUv.y * 2.0 - 1.0);
+  float core = exp(-across * across * 6.5);
+  float endFade = smoothstep(0.0, 0.06, vUv.x) * smoothstep(1.0, 0.94, vUv.x);
+  float shimmer = 0.76 + 0.24 * sin(vUv.x * 28.0 - uTime * 9.5);
+  vec3 pearl = vec3(0.76, 0.95, 1.0);
+  vec3 moltenGold = vec3(1.22, 0.92, 0.44);
+  vec3 col = mix(pearl, moltenGold, clamp(uClosing, 0.0, 1.0)) * (0.95 + shimmer * 0.30);
+  float a = core * endFade * uOpacity;
+  if (a < 0.01) discard;
+  gl_FragColor = vec4(col, a);
+}
+`;
+
+// Boss 2 Helios: Enriched 3D Volumetric Golden Solar-Lens Beam Shader (razor white-gold core + amber refractive rails!)
+const SOLAR_BEAM_VERT = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const SOLAR_BEAM_FRAG = /* glsl */ `
+precision highp float;
+uniform float uTime;
+uniform float uIntensity;
+varying vec2 vUv;
+void main() {
+  if (uIntensity <= 0.005) discard;
+  float across = abs(vUv.y * 2.0 - 1.0);
+  float razorCore = exp(-across * across * 32.0);
+  float innerGlow = exp(-across * across * 9.0) * 0.65;
+  float edgeRail = exp(-pow(across - 0.42, 2.0) * 30.0) * 0.46;
+  float outerHalo = exp(-across * across * 2.6) * 0.34;
+  float alongFade = smoothstep(0.0, 0.05, vUv.x) * smoothstep(1.0, 0.86, vUv.x);
+  float shimmer = 0.84 + 0.16 * sin(vUv.x * 32.0 - uTime * 13.5);
+
+  vec3 whiteCore = vec3(1.42, 1.34, 1.08);
+  vec3 venetianGold = vec3(1.24, 0.86, 0.28);
+  vec3 warmAmber = vec3(1.08, 0.48, 0.14);
+
+  vec3 col = warmAmber * outerHalo + venetianGold * (innerGlow + edgeRail) + whiteCore * razorCore;
+  col *= shimmer;
+  float a = clamp((razorCore * 0.96 + innerGlow * 0.72 + edgeRail * 0.58 + outerHalo) * alongFade * uIntensity, 0.0, 0.96);
+  if (a < 0.01) discard;
+  gl_FragColor = vec4(col, a);
+}
+`;
+
+// Boss 4 Rival Sovereign: Dedicated Electric Royal-Amethyst & Orchid Calligraphy Ink Trail Shader!
+const RIVAL_TRAIL_FRAG = /* glsl */ `
+precision highp float;
+uniform float uTime;
+uniform float uOpacity;
+varying vec2 vUv;
+void main() {
+  if (uOpacity <= 0.005) discard;
+  float across = abs(vUv.y * 2.0 - 1.0);
+  float core = exp(-across * across * 11.0);
+  float halo = exp(-across * across * 2.8) * 0.58;
+  float tailFade = smoothstep(0.0, 0.12, vUv.x);
+  float headBoost = smoothstep(0.75, 1.0, vUv.x) * 0.45;
+  float pulse = 0.84 + 0.16 * sin(vUv.x * 24.0 - uTime * 12.0);
+  vec3 royalAmethyst = vec3(0.68, 0.22, 1.18);
+  vec3 electricOrchid = vec3(1.22, 0.54, 1.38);
+  vec3 whiteViolet = vec3(1.32, 0.96, 1.42);
+  vec3 col = mix(royalAmethyst, electricOrchid, core) * (0.95 + pulse * 0.25) + whiteViolet * (core * headBoost);
+  float a = clamp((core * 0.92 + halo) * tailFade * uOpacity, 0.0, 0.96);
+  if (a < 0.01) discard;
+  gl_FragColor = vec4(col, a);
+}
+`;
+
+// Boss 1 Broodmother: Sculpted Translucent Amber-Gold Crystalline Egg Pod Shader!
+const BROOD_EGG_VERT = /* glsl */ `
+uniform float uTime;
+uniform float uProgress;
+varying vec3 vWorldPos;
+varying vec3 vWorldNormal;
+varying vec3 vLocalPos;
+void main() {
+  float pulseRate = 5.0 + uProgress * 14.0;
+  float throb = 1.0 + sin(uTime * pulseRate) * (0.04 + uProgress * 0.08);
+  vec3 p = position * vec3(throb, 1.28 * (2.0 - throb), throb);
+  vLocalPos = p;
+  vec4 wp = modelMatrix * vec4(p, 1.0);
+  vWorldPos = wp.xyz;
+  vWorldNormal = normalize(mat3(modelMatrix) * normal);
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+const BROOD_EGG_FRAG = /* glsl */ `
+precision highp float;
+uniform float uTime;
+uniform float uProgress;
+varying vec3 vWorldPos;
+varying vec3 vWorldNormal;
+varying vec3 vLocalPos;
+void main() {
+  vec3 N = normalize(vWorldNormal);
+  vec3 V = normalize(cameraPosition - vWorldPos);
+  float NdotV = clamp(abs(dot(N, V)), 0.03, 1.0);
+  float oneMinus = max(0.0, 1.0 - NdotV);
+  float fresnel = oneMinus * oneMinus;
+
+  vec3 L1 = normalize(vec3(3.4, 7.6, 3.8));
+  float spec = pow(max(dot(N, normalize(L1 + V)), 0.0), 96.0);
+  float pulse = 0.5 + 0.5 * sin(uTime * (6.0 + uProgress * 14.0));
+
+  vec3 deepHoney = vec3(0.46, 0.16, 0.02);
+  vec3 amberGold = vec3(1.16, 0.68, 0.16);
+  vec3 rubyEmbryo = vec3(1.24, 0.18, 0.24);
+  vec3 rimGold = vec3(1.32, 0.96, 0.42);
+
+  float embryoMask = smoothstep(0.18, 0.92, NdotV) * (0.35 + uProgress * 0.65);
+  vec3 col =
+    mix(deepHoney, amberGold, 0.48 + fresnel * 0.52) +
+    rubyEmbryo * embryoMask * (0.45 + pulse * 0.55) +
+    rimGold * fresnel * (0.95 + uProgress * 0.55) +
+    vec3(1.0, 0.96, 0.86) * spec * 1.45;
+
+  float alpha = clamp(0.76 + fresnel * 0.22 + spec * 0.18, 0.0, 0.96);
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
+// Boss 3 Glassblower's Lung: 3D Lifted Molten-Gold -> Icy-Cyan Thermal Glass Shock Ring Shader!
+const THERMAL_RING_VERT = /* glsl */ `
+uniform float uTime;
+uniform float uInhaling;
+varying vec3 vWorldPos;
+varying vec3 vWorldNormal;
+varying float vAngle;
+void main() {
+  vAngle = atan(position.z, position.x);
+  float wave = sin(vAngle * 10.0 - uTime * (uInhaling > 0.5 ? -8.0 : 10.0)) * 0.028;
+  vec3 p = position + vec3(0.0, wave, 0.0);
+  vec4 wp = modelMatrix * vec4(p, 1.0);
+  vWorldPos = wp.xyz;
+  vWorldNormal = normalize(mat3(modelMatrix) * normal);
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+const THERMAL_RING_FRAG = /* glsl */ `
+precision highp float;
+uniform float uTime;
+uniform float uIntensity;
+uniform float uInhaling;
+varying vec3 vWorldPos;
+varying vec3 vWorldNormal;
+varying float vAngle;
+void main() {
+  if (uIntensity <= 0.005) discard;
+  vec3 N = normalize(vWorldNormal);
+  vec3 V = normalize(cameraPosition - vWorldPos);
+  float NdotV = clamp(abs(dot(N, V)), 0.04, 1.0);
+  float oneMinus = max(0.0, 1.0 - NdotV);
+  float fresnel = oneMinus * oneMinus;
+
+  float shimmer = 0.78 + 0.22 * sin(vAngle * 14.0 - uTime * 11.0);
+  // Exhale: blazing molten orange-gold core with iridescent icy-cyan quench rim!
+  // Inhale: crystalline sapphire-cyan vacuum suction ring!
+  vec3 moltenCore = vec3(1.32, 0.62, 0.14);
+  vec3 whiteGold = vec3(1.36, 1.12, 0.66);
+  vec3 cryoCyan = vec3(0.32, 0.94, 1.32);
+
+  vec3 exhaleCol = mix(moltenCore, whiteGold, NdotV * 0.65) + cryoCyan * fresnel * 0.95;
+  vec3 inhaleCol = mix(vec3(0.18, 0.56, 1.12), cryoCyan, 0.55 + fresnel * 0.45);
+  vec3 col = mix(exhaleCol, inhaleCol, uInhaling) * shimmer;
+
+  float a = clamp((0.48 + fresnel * 0.52) * uIntensity, 0.0, 0.95);
+  gl_FragColor = vec4(col, a);
+}
+`;
+
+// =============================================================================
 // NewtonRenderer — Hardware-Accelerated WebGL2 Optical 3D Conservatory Engine
 // =============================================================================
 
@@ -1065,10 +1584,101 @@ export class NewtonRenderer implements IRendererEngine {
   private floorMat: THREE.ShaderMaterial;
   private workbenchRoot: THREE.Group | null = null;
 
-  // Submerged Rotating Astrolabe Basin Hardware (y = -1.78m, dramatic 3D parallax!)
+  // Submerged Rotating Astrolabe Basin Hardware (y = -1.78m, dramatic 3D parallax + FFT beat pulse!)
   private submergedAstrolabeGroup = new THREE.Group();
   private submergedOuterRing: THREE.Mesh | null = null;
   private submergedInnerRing: THREE.Mesh | null = null;
+  private splitMiniAstrolabeLeft: THREE.Mesh | null = null;
+  private splitMiniAstrolabeRight: THREE.Mesh | null = null;
+  private submergedOuterMat: THREE.MeshStandardMaterial | null = null;
+  private submergedInnerMat: THREE.MeshStandardMaterial | null = null;
+  private astrolabeAngleOuter = 0;
+  private astrolabeAngleInner = 0;
+
+  // Floating 3D Iridescent Soap Bubble Cages & Live Lasso Preview Ribbon
+  private bubbleGroup = new THREE.Group();
+  private bubbleGeom: THREE.IcosahedronGeometry | null = null;
+  private bubbleSlots: BubbleSlot[] = [];
+  private trappedEnemyMap = new Map<number, SoapBubbleCage>();
+  private prevBubbleMap = new Map<number, { wx: number; wy: number; wz: number; hue: number; trapped: number; popped: boolean }>();
+  private lassoRibbonMesh: THREE.Mesh | null = null;
+  private lassoRibbonMat: THREE.ShaderMaterial | null = null;
+  private lassoRibbonPositions: Float32Array | null = null;
+
+  // Interactive 360-deg 3D Boss Relic Gallery Inspector Stage (ATELIER -> RELICS)
+  private relicStageGroup = new THREE.Group();
+  private relicPivot = new THREE.Group();
+  private relicModel: THREE.Group | null = null;
+  private relicBossIndex = -1;
+  private relicCoreMats: THREE.ShaderMaterial[] = [];
+  private relicPedestalRing: THREE.Mesh | null = null;
+  private relicHaloMesh: THREE.Mesh | null = null;
+  private relicHaloMat: THREE.ShaderMaterial | null = null;
+  private relicLight: THREE.PointLight | null = null;
+  private relicOverrideBoss: number | null = null;
+  private relicYaw = 0;
+  private relicPitch = 0.14;
+  // Milestone 2: Silk Weaver Filaments, Boss 2 Solar Beams, Boss 4 Rival Calligraphy Nib & Act 3 Prism Gates
+  private spectacleGroup = new THREE.Group();
+  private silkFilamentRibbons: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    positions: Float32Array;
+  }> = [];
+  private solarBeamSlots: Array<{
+    group: THREE.Group;
+    mat: THREE.ShaderMaterial;
+  }> = [];
+  private rivalNibGroup = new THREE.Group();
+  private rivalNibMat: THREE.ShaderMaterial | null = null;
+  private rivalHaloMesh: THREE.Mesh | null = null;
+  private rivalHaloMat: THREE.ShaderMaterial | null = null;
+  private rivalTrailMesh: THREE.Mesh | null = null;
+  private rivalTrailMat: THREE.ShaderMaterial | null = null;
+  private rivalTrailPositions: Float32Array | null = null;
+  private act3GateGroup = new THREE.Group();
+  private act3GateMat: THREE.ShaderMaterial | null = null;
+  private broodEggGeom: THREE.IcosahedronGeometry | null = null;
+  private broodEggSlots: Array<{
+    root: THREE.Group;
+    mat: THREE.ShaderMaterial;
+  }> = [];
+  private prevBroodEggMap = new Map<number, { ax: number; ay: number; wx: number; wy: number; wz: number; progress: number }>();
+  private thermalRingMesh: THREE.Mesh | null = null;
+  private thermalRingMat: THREE.ShaderMaterial | null = null;
+  private bubbleChainRibbons: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    positions: Float32Array;
+  }> = [];
+  private smoothVortexSpin = 0;
+
+  private smoothAudioBass = 0;
+  private smoothBeatPulse = 0;
+  private isCurrentlyZenMode = false;
+  private worldIntensityState: WorldIntensityState & {
+    bass: number;
+    mid: number;
+    treble: number;
+    beatPulse: number;
+    bossPhase: number;
+    bossActive: boolean;
+    vistaPulse: number;
+  } = {
+    combo: 0,
+    overdrive: 0,
+    danger: 0,
+    parallaxX: 0,
+    parallaxY: 0,
+    isTitle: true,
+    bass: 0,
+    mid: 0,
+    treble: 0,
+    beatPulse: 0,
+    bossPhase: 0,
+    bossActive: false,
+    vistaPulse: 0,
+  };
 
   // Act 1 Moving Golden Sunbeam Focal Spot 3D Optical Shaft
   private focalSpotMesh: THREE.Mesh | null = null;
@@ -1180,6 +1790,11 @@ export class NewtonRenderer implements IRendererEngine {
   private victoryOrbitBlend = 0;
   private victorySparkAccum = 0;
   private worldShiftFlash = 0;
+  // 1.9s Skippable Monument Valley Panoramic Vista Sweep on World arrival
+  private vistaSweepTimer = 1.9;
+  private vistaSweepSign = 1;
+  private vistaSweepBlend = 0;
+  private prevVistaPulse = 0;
   private currentTiltRad = THREE.MathUtils.degToRad(35.0);
   private tiltVelocity = 0;
   private targetTiltRad = THREE.MathUtils.degToRad(35.0);
@@ -1287,6 +1902,40 @@ export class NewtonRenderer implements IRendererEngine {
     this.victoryModeFlag = active;
   }
 
+  /** Optional imperative hook to showcase one of the 5 Boss Relic Sculptures (0..4) or null to hide. */
+  setRelicPreview(bossIndex: number | null): void {
+    if (bossIndex === null || bossIndex < 0 || bossIndex >= BOSS_RELIC_KEYS.length) {
+      this.relicOverrideBoss = null;
+      return;
+    }
+    this.relicOverrideBoss = Math.round(bossIndex);
+  }
+
+  /** Interactive 360-degree finger/mouse drag orbit for the 3D Boss Relic Gallery sculpture. */
+  orbitRelic(dx: number, dy: number): void {
+    this.relicYaw += dx * 0.012;
+    this.relicPitch = THREE.MathUtils.clamp(this.relicPitch + dy * 0.009, -0.78, 0.78);
+  }
+
+  /** Optional hook forwarded to GpuOpticalFluid for Boss 3 thermal inhale/exhale liquid waves (#183/#186). */
+  injectThermalPulse(radius: number, inhaling: boolean, intensity = 1.0): void {
+    this.gpuFluid.injectThermalPulse(radius, inhaling, intensity);
+  }
+
+  /**
+   * Captures a clean, HUD-free high-res PNG postcard directly from the WebGL2 framebuffer
+   * (zero CanvasRenderingContext2D, zero preserveDrawingBuffer perf cost!).
+   */
+  captureCleanPostcard(): string {
+    if (!this.renderer) return '';
+    if (this.composer && this.quality.bloomEnabled) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+    return this.renderer.domElement.toDataURL('image/png');
+  }
+
   async init(container: HTMLElement): Promise<void> {
     this.container = container;
     this.viewportW = Math.max(1, container.clientWidth || window.innerWidth);
@@ -1364,6 +2013,8 @@ export class NewtonRenderer implements IRendererEngine {
     this.buildDeepShadowLayer();
     this.buildMembraneMesh(this.quality.meshSegments);
     this.buildInteractiveEffects();
+    this.buildBubbleAndRelicLayers();
+    this.buildMilestone2Spectacles();
 
     // Mount the suspended 3D chamber vessel & all gameplay entities onto the physical gimbal pivot!
     this.vesselPivot.add(
@@ -1373,8 +2024,11 @@ export class NewtonRenderer implements IRendererEngine {
       this.dewGroup,
       this.bossGroup,
       this.silkLinesGroup,
+      this.bubbleGroup,
+      this.spectacleGroup,
       this.shatterSystem.getObject()
     );
+    this.scene.add(this.relicStageGroup);
 
     // Post-processing Selective HDR Bloom + OutputPass (REQUIRED in Three.js r172 for ACESFilmicToneMapping + sRGB!)
     const composer = new EffectComposer(renderer);
@@ -1554,6 +2208,7 @@ export class NewtonRenderer implements IRendererEngine {
       emissive: '#382a14',
       emissiveIntensity: 0.35,
     });
+    this.submergedOuterMat = outerMat;
     this.submergedOuterRing = new THREE.Mesh(outerGeom, outerMat);
     this.submergedOuterRing.position.y = FLOOR_Y + 0.08;
     this.submergedOuterRing.renderOrder = -8;
@@ -1568,10 +2223,26 @@ export class NewtonRenderer implements IRendererEngine {
       emissive: '#1e324a',
       emissiveIntensity: 0.40,
     });
+    this.submergedInnerMat = innerMat;
     this.submergedInnerRing = new THREE.Mesh(innerGeom, innerMat);
     this.submergedInnerRing.position.y = FLOOR_Y + 0.14;
     this.submergedInnerRing.renderOrder = -8;
     this.submergedAstrolabeGroup.add(this.submergedInnerRing);
+
+    // Dual counter-rotating mini astrolabe condensers for Split-Film Twin-Vessel chambers!
+    const miniGeom = new THREE.TorusGeometry(0.68, 0.024, 8, 40);
+    miniGeom.rotateX(Math.PI / 2);
+    this.splitMiniAstrolabeLeft = new THREE.Mesh(miniGeom, outerMat);
+    this.splitMiniAstrolabeLeft.position.set(-1.14, FLOOR_Y + 0.14, 0);
+    this.splitMiniAstrolabeLeft.visible = false;
+    this.splitMiniAstrolabeLeft.renderOrder = -8;
+    this.submergedAstrolabeGroup.add(this.splitMiniAstrolabeLeft);
+
+    this.splitMiniAstrolabeRight = new THREE.Mesh(miniGeom, innerMat);
+    this.splitMiniAstrolabeRight.position.set(1.14, FLOOR_Y + 0.14, 0);
+    this.splitMiniAstrolabeRight.visible = false;
+    this.splitMiniAstrolabeRight.renderOrder = -8;
+    this.submergedAstrolabeGroup.add(this.splitMiniAstrolabeRight);
 
     this.scene.add(this.submergedAstrolabeGroup);
   }
@@ -2009,6 +2680,380 @@ export class NewtonRenderer implements IRendererEngine {
     this.vesselPivot.add(this.resonanceRingMesh);
   }
 
+  private buildBubbleAndRelicLayers(): void {
+    // 1. Pooled Geodesic Iridescent 3D Soap Bubble Cages (IcosahedronGeometry(1, 4), zero SphereGeometry!)
+    this.bubbleGeom = new THREE.IcosahedronGeometry(1, 4);
+    for (let i = 0; i < MAX_BUBBLES; i++) {
+      const mat = new THREE.ShaderMaterial({
+        vertexShader: BUBBLE_CAGE_VERT,
+        fragmentShader: BUBBLE_CAGE_FRAG,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.FrontSide,
+        uniforms: {
+          uTime: { value: 0 },
+          uHue: { value: 0 },
+          uPop: { value: 0 },
+          uHasTrapped: { value: 0 },
+          uBeatPulse: { value: 0 },
+          uSkyTop: { value: new THREE.Color('#1a689e') },
+          uSkyHorizon: { value: new THREE.Color('#f5d29a') },
+        },
+      });
+      const mesh = new THREE.Mesh(this.bubbleGeom, mat);
+      mesh.visible = false;
+      mesh.renderOrder = 13;
+      this.bubbleGroup.add(mesh);
+      this.bubbleSlots.push({ mesh, mat });
+    }
+
+    // 2. Live Glowing 3D Lasso Loop Preview Ribbon
+    const positions = new Float32Array((MAX_LASSO_SEGS + 1) * 2 * 3);
+    const uvs = new Float32Array((MAX_LASSO_SEGS + 1) * 2 * 2);
+    const indices: number[] = [];
+    for (let i = 0; i <= MAX_LASSO_SEGS; i++) {
+      const t = i / MAX_LASSO_SEGS;
+      uvs[i * 4] = t;
+      uvs[i * 4 + 1] = 0;
+      uvs[i * 4 + 2] = t;
+      uvs[i * 4 + 3] = 1;
+    }
+    for (let i = 0; i < MAX_LASSO_SEGS; i++) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, b, c, b, d, c);
+    }
+    const lassoGeom = new THREE.BufferGeometry();
+    lassoGeom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    lassoGeom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    lassoGeom.setIndex(indices);
+    this.lassoRibbonPositions = positions;
+
+    this.lassoRibbonMat = new THREE.ShaderMaterial({
+      vertexShader: LASSO_RIBBON_VERT,
+      fragmentShader: LASSO_RIBBON_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: { value: 0 },
+        uClosing: { value: 0 },
+        uOpacity: { value: 0 },
+      },
+    });
+    this.lassoRibbonMesh = new THREE.Mesh(lassoGeom, this.lassoRibbonMat);
+    this.lassoRibbonMesh.visible = false;
+    this.lassoRibbonMesh.frustumCulled = false;
+    this.lassoRibbonMesh.renderOrder = 12;
+    this.bubbleGroup.add(this.lassoRibbonMesh);
+
+    // 3. Interactive 360-deg 3D Boss Relic Gallery Pedestal Stage (exact center-of-mass pivot + museum spotlight!)
+    this.relicStageGroup.visible = false;
+    this.relicStageGroup.position.set(0, 1.08, 0.10);
+    this.relicStageGroup.add(this.relicPivot);
+
+    this.relicLight = new THREE.PointLight('#fff2d4', 0, 7.5, 1.4);
+    this.relicLight.position.set(1.5, 1.8, 2.2);
+    this.relicStageGroup.add(this.relicLight);
+
+    const pedGeom = new THREE.TorusGeometry(1.22, 0.026, 12, 64);
+    pedGeom.rotateX(Math.PI / 2);
+    const pedMat = new THREE.MeshStandardMaterial({
+      color: '#e8bc62',
+      metalness: 0.95,
+      roughness: 0.16,
+      emissive: '#6e4a12',
+      emissiveIntensity: 0.35,
+    });
+    this.relicPedestalRing = new THREE.Mesh(pedGeom, pedMat);
+    this.relicPedestalRing.position.y = -0.96;
+    this.relicPedestalRing.renderOrder = 8;
+    this.relicStageGroup.add(this.relicPedestalRing);
+
+    this.relicHaloMat = new THREE.ShaderMaterial({
+      vertexShader: RING_AURA_VERT,
+      fragmentShader: RING_AURA_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uColor: { value: new THREE.Color('#ffd878') },
+        uOpacity: { value: 0.62 },
+        uTime: { value: 0 },
+        uMode: { value: 0 },
+      },
+    });
+    this.relicHaloMesh = new THREE.Mesh(this.unitPlaneGeom, this.relicHaloMat);
+    this.relicHaloMesh.position.y = -0.94;
+    this.relicHaloMesh.scale.setScalar(2.85);
+    this.relicHaloMesh.renderOrder = 7;
+    this.relicStageGroup.add(this.relicHaloMesh);
+  }
+
+  private buildMilestone2Spectacles(): void {
+    // 1. Pooled Silk Weaver Taut Golden 3D Filaments (8 ribbons)
+    for (let i = 0; i < MAX_SILK_FILAMENTS; i++) {
+      const segs = 14;
+      const positions = new Float32Array((segs + 1) * 2 * 3);
+      const indices: number[] = [];
+      for (let k = 0; k < segs; k++) {
+        const a = k * 2;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        indices.push(a, b, c, b, d, c);
+      }
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geom.setIndex(indices);
+      const mat = new THREE.MeshBasicMaterial({
+        color: '#ffe278',
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(geom, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 11;
+      this.spectacleGroup.add(mesh);
+      this.silkFilamentRibbons.push({ mesh, mat, positions });
+    }
+
+    // 2. Pooled Boss 2 Helios Volumetric 3D Golden Solar-Lens Beams (crossed horizontal + vertical light fins!)
+    const beamHorizGeom = new THREE.PlaneGeometry(ARENA_RADIUS * 1.04, 0.48);
+    beamHorizGeom.rotateX(-Math.PI / 2);
+    beamHorizGeom.translate(ARENA_RADIUS * 0.52, 0, 0);
+    const beamVertGeom = new THREE.PlaneGeometry(ARENA_RADIUS * 1.04, 0.34);
+    beamVertGeom.translate(ARENA_RADIUS * 0.52, 0, 0);
+    for (let i = 0; i < MAX_SOLAR_BEAMS; i++) {
+      const mat = new THREE.ShaderMaterial({
+        vertexShader: SOLAR_BEAM_VERT,
+        fragmentShader: SOLAR_BEAM_FRAG,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        uniforms: {
+          uTime: { value: 0 },
+          uIntensity: { value: 0 },
+        },
+      });
+      const grp = new THREE.Group();
+      const mH = new THREE.Mesh(beamHorizGeom, mat);
+      const mV = new THREE.Mesh(beamVertGeom, mat);
+      mH.renderOrder = 10;
+      mV.renderOrder = 10;
+      grp.add(mH, mV);
+      grp.visible = false;
+      this.spectacleGroup.add(grp);
+      this.solarBeamSlots.push({ group: grp, mat });
+    }
+
+    // 3. Boss 4 Rival Sovereign Sculpted 3D Amethyst-and-Gold Spectral Calligraphy Nib + Electric Violet Halo & Trail!
+    const nibGeom = createRivalNibGeometry();
+    this.rivalNibMat = new THREE.ShaderMaterial({
+      vertexShader: PRISM_CORE_VERT,
+      fragmentShader: PRISM_CORE_FRAG,
+      uniforms: {
+        uDeepColor: { value: new THREE.Color('#280646') },
+        uEdgeColor: { value: new THREE.Color('#e878ff') },
+        uTime: { value: 0 },
+        uFlare: { value: 0.72 },
+      },
+    });
+    const nibMesh = new THREE.Mesh(nibGeom, this.rivalNibMat);
+    nibMesh.renderOrder = 12;
+    this.rivalNibGroup.add(nibMesh);
+
+    const collarGeom = new THREE.TorusGeometry(0.155, 0.028, 8, 24);
+    collarGeom.rotateX(Math.PI / 2);
+    const collarMat = new THREE.MeshStandardMaterial({
+      color: '#ffd86e',
+      metalness: 0.96,
+      roughness: 0.14,
+      emissive: '#b87616',
+      emissiveIntensity: 0.55,
+    });
+    const collarMesh = new THREE.Mesh(collarGeom, collarMat);
+    collarMesh.position.y = 0.06;
+    collarMesh.renderOrder = 12;
+    this.rivalNibGroup.add(collarMesh);
+    this.rivalNibGroup.scale.setScalar(1.38);
+    this.rivalNibGroup.visible = false;
+    this.spectacleGroup.add(this.rivalNibGroup);
+
+    this.rivalHaloMat = new THREE.ShaderMaterial({
+      vertexShader: RING_AURA_VERT,
+      fragmentShader: RING_AURA_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uColor: { value: new THREE.Color('#e068ff') },
+        uOpacity: { value: 0.85 },
+        uTime: { value: 0 },
+        uMode: { value: 3 },
+      },
+    });
+    this.rivalHaloMesh = new THREE.Mesh(this.unitPlaneGeom, this.rivalHaloMat);
+    this.rivalHaloMesh.scale.setScalar(0.92);
+    this.rivalHaloMesh.visible = false;
+    this.rivalHaloMesh.renderOrder = 11;
+    this.spectacleGroup.add(this.rivalHaloMesh);
+
+    const tPositions = new Float32Array((MAX_RIVAL_TRAIL_SEGS + 1) * 2 * 3);
+    const tUvs = new Float32Array((MAX_RIVAL_TRAIL_SEGS + 1) * 2 * 2);
+    const tIndices: number[] = [];
+    for (let i = 0; i <= MAX_RIVAL_TRAIL_SEGS; i++) {
+      const t = i / MAX_RIVAL_TRAIL_SEGS;
+      tUvs[i * 4] = t;
+      tUvs[i * 4 + 1] = 0;
+      tUvs[i * 4 + 2] = t;
+      tUvs[i * 4 + 3] = 1;
+    }
+    for (let i = 0; i < MAX_RIVAL_TRAIL_SEGS; i++) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      tIndices.push(a, b, c, b, d, c);
+    }
+    const trailGeom = new THREE.BufferGeometry();
+    trailGeom.setAttribute('position', new THREE.BufferAttribute(tPositions, 3));
+    trailGeom.setAttribute('uv', new THREE.BufferAttribute(tUvs, 2));
+    trailGeom.setIndex(tIndices);
+    this.rivalTrailPositions = tPositions;
+    this.rivalTrailMat = new THREE.ShaderMaterial({
+      vertexShader: LASSO_RIBBON_VERT,
+      fragmentShader: RIVAL_TRAIL_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: { value: 0 },
+        uOpacity: { value: 0 },
+      },
+    });
+    this.rivalTrailMesh = new THREE.Mesh(trailGeom, this.rivalTrailMat);
+    this.rivalTrailMesh.visible = false;
+    this.rivalTrailMesh.frustumCulled = false;
+    this.rivalTrailMesh.renderOrder = 11;
+    this.spectacleGroup.add(this.rivalTrailMesh);
+
+    // 4. Act 3 Borealis Translucent Crystal Prism Gates (2 sculpted crystal blades orbiting inner perimeter!)
+    const gateBladeGeom = createPrismGateBladeGeometry();
+    this.act3GateMat = new THREE.ShaderMaterial({
+      vertexShader: PRISM_CORE_VERT,
+      fragmentShader: PRISM_CORE_FRAG,
+      transparent: true,
+      uniforms: {
+        uDeepColor: { value: new THREE.Color('#083448') },
+        uEdgeColor: { value: new THREE.Color('#4cf5ff') },
+        uTime: { value: 0 },
+        uFlare: { value: 0.35 },
+      },
+    });
+    for (let i = 0; i < 2; i++) {
+      const blade = new THREE.Mesh(gateBladeGeom, this.act3GateMat);
+      const ang = i * Math.PI;
+      const rad = ARENA_RADIUS * 0.89;
+      blade.position.set(Math.cos(ang) * rad, 0.04, Math.sin(ang) * rad);
+      blade.rotation.y = -ang + Math.PI / 2;
+      blade.renderOrder = 8;
+      this.act3GateGroup.add(blade);
+    }
+    this.act3GateGroup.visible = false;
+    this.spectacleGroup.add(this.act3GateGroup);
+
+    // 5. Pooled Airborne Bubble-to-Bubble Prismatic Chain Arcs (6 luminous 3D lightning ribbons!)
+    for (let i = 0; i < MAX_BUBBLE_CHAINS; i++) {
+      const segs = 12;
+      const positions = new Float32Array((segs + 1) * 2 * 3);
+      const indices: number[] = [];
+      for (let k = 0; k < segs; k++) {
+        const a = k * 2;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        indices.push(a, b, c, b, d, c);
+      }
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geom.setIndex(indices);
+      const mat = new THREE.MeshBasicMaterial({
+        color: '#8cf6ff',
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(geom, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 14;
+      this.spectacleGroup.add(mesh);
+      this.bubbleChainRibbons.push({ mesh, mat, positions });
+    }
+
+    // 6. Pooled Boss 1 Broodmother Sculpted Translucent Amber-Gold Crystalline Egg Pods (6 slots!)
+    this.broodEggGeom = new THREE.IcosahedronGeometry(0.18, 2);
+    for (let i = 0; i < MAX_BROOD_EGGS; i++) {
+      const mat = new THREE.ShaderMaterial({
+        vertexShader: BROOD_EGG_VERT,
+        fragmentShader: BROOD_EGG_FRAG,
+        transparent: true,
+        depthWrite: true,
+        uniforms: {
+          uTime: { value: 0 },
+          uProgress: { value: 0 },
+        },
+      });
+      const root = new THREE.Group();
+      const pod = new THREE.Mesh(this.broodEggGeom, mat);
+      pod.position.y = 0.18;
+      pod.renderOrder = 7;
+      root.add(pod);
+
+      const shadow = new THREE.Mesh(this.unitPlaneGeom, this.contactShadowMat);
+      shadow.position.y = 0.015;
+      shadow.scale.setScalar(0.68);
+      shadow.renderOrder = 4;
+      root.add(shadow);
+
+      root.visible = false;
+      this.spectacleGroup.add(root);
+      this.broodEggSlots.push({ root, mat });
+    }
+
+    // 7. Boss 3 Glassblower's Lung 3D Lifted Molten-Gold -> Icy-Cyan Thermal Shock Ring
+    const thermalGeom = new THREE.TorusGeometry(1.0, 0.052, 14, 96);
+    thermalGeom.rotateX(Math.PI / 2);
+    this.thermalRingMat = new THREE.ShaderMaterial({
+      vertexShader: THERMAL_RING_VERT,
+      fragmentShader: THERMAL_RING_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0 },
+        uIntensity: { value: 0 },
+        uInhaling: { value: 0 },
+      },
+    });
+    this.thermalRingMesh = new THREE.Mesh(thermalGeom, this.thermalRingMat);
+    this.thermalRingMesh.visible = false;
+    this.thermalRingMesh.renderOrder = 10;
+    this.spectacleGroup.add(this.thermalRingMesh);
+  }
+
   resize(width: number, height: number): void {
     this.viewportW = Math.max(1, width);
     this.viewportH = Math.max(1, height);
@@ -2080,6 +3125,15 @@ export class NewtonRenderer implements IRendererEngine {
     const targetVic = isVictoryMode && !isTitleMode ? 1.0 : 0.0;
     this.victoryOrbitBlend += (targetVic - this.victoryOrbitBlend) * Math.min(1, dt * 3.2);
 
+    // 1c. Skippable 1.9s Monument Valley Panoramic Vista Sweep (yaw ±16 deg -> 0, pitch 38 deg -> 27 deg!)
+    let vistaWeight = 0;
+    if (!isTitleMode && !isVictoryMode && this.vistaSweepTimer < 1.9) {
+      this.vistaSweepTimer = Math.min(1.9, this.vistaSweepTimer + dt);
+      const u = this.vistaSweepTimer / 1.9;
+      vistaWeight = Math.pow(1.0 - u, 3);
+    }
+    this.vistaSweepBlend += (vistaWeight - this.vistaSweepBlend) * Math.min(1, dt * (vistaWeight > this.vistaSweepBlend ? 12.0 : 9.0));
+
     // 2. Smooth Live Thumb-Follow 3D Parallax Sway (shifts inner vessel walls, deep basin rings & shadows!)
     const pLerp = Math.min(1, dt * 5.2);
     this.parallaxYaw += (THREE.MathUtils.clamp(targetParallaxX, -1, 1) * 0.115 - this.parallaxYaw) * pLerp;
@@ -2087,13 +3141,16 @@ export class NewtonRenderer implements IRendererEngine {
 
     // 3. Smoothly interpolate oblique camera pitch:
     //    - 35-deg grand elevated Title vista (smoothly cubic-eased by diveProgress!)
+    //    - 38-deg high-arc Monument Valley Panoramic Vista Sweep on fresh World entry!
     //    - 32-deg triumphant Victory orbit vista
     //    - 27-deg Play / 31-deg Boss & Catenoid combat perspective
     const dive01 = THREE.MathUtils.clamp(this.diveProgress, 0, 1);
     const titlePitchRad = THREE.MathUtils.degToRad(35.0);
+    const vistaPitchRad = THREE.MathUtils.degToRad(38.0);
     const victoryPitchRad = THREE.MathUtils.degToRad(32.0);
     const combatTilt = this.targetTiltRad - this.parallaxPitch;
-    const combatOrVictory = THREE.MathUtils.lerp(combatTilt, victoryPitchRad, this.victoryOrbitBlend);
+    const combatOrVista = THREE.MathUtils.lerp(combatTilt, vistaPitchRad, this.vistaSweepBlend);
+    const combatOrVictory = THREE.MathUtils.lerp(combatOrVista, victoryPitchRad, this.victoryOrbitBlend);
     const desiredTilt = THREE.MathUtils.lerp(combatOrVictory, titlePitchRad, dive01);
 
     const tiltStiff = 26.0;
@@ -2118,27 +3175,30 @@ export class NewtonRenderer implements IRendererEngine {
       this.camera.updateProjectionMatrix();
     }
 
-    // Pull-back calibration for bold 27-35 deg oblique tilt so 100% of rim stays unclipped on all 4 viewports!
+    // Pull-back calibration for bold 27-38 deg oblique tilt so 100% of rim stays unclipped on all 4 viewports!
     const aspect = this.viewportW / Math.max(1, this.viewportH);
     const obliqueExcess = Math.max(0, tilt - THREE.MathUtils.degToRad(24.0));
     const pitchMargin = 1.0 + obliqueExcess * (aspect < 0.78 ? 0.11 : 0.28);
-    // Grand slightly wider conservatory vista on Title (1.06x) diving smoothly into commanding 1.0x combat!
+    // Grand slightly wider conservatory vista on Title (1.055x) & Panoramic Sweep (1.05x) diving into commanding 1.0x combat!
     const titleWideZoom = THREE.MathUtils.lerp(1.0, aspect < 0.78 ? 1.055 : 1.045, dive01);
+    const vistaWideZoom = THREE.MathUtils.lerp(1.0, 1.05, this.vistaSweepBlend);
     const victoryZoom = THREE.MathUtils.lerp(1.0, 1.04, this.victoryOrbitBlend);
     const overdriveZoom = 1.0 - Math.max(this.smoothOverdrive * 0.045, this.smoothExternalZoom * 0.065);
-    const dist = this.baseCamDist * pitchMargin * titleWideZoom * victoryZoom * overdriveZoom - effectivePunch * 0.42;
+    const dist = this.baseCamDist * pitchMargin * titleWideZoom * vistaWideZoom * victoryZoom * overdriveZoom - effectivePunch * 0.42;
 
     if (isTitleMode) {
       this.orbitPhase = Math.sin(time * 0.24) * 0.20;
     } else {
       this.orbitPhase *= Math.max(0, 1 - dt * 6.5);
     }
-    // Triumphant ±14 deg (±0.244 rad) smooth sinusoidal Victory orbit!
+    // Triumphant ±14 deg smooth sinusoidal Victory orbit + ±16 deg Monument Valley Panoramic Vista Sweep!
     const victoryOrbit = Math.sin(time * 0.48) * THREE.MathUtils.degToRad(14.0) * this.victoryOrbitBlend;
+    const vistaOrbit = this.vistaSweepSign * THREE.MathUtils.degToRad(16.0) * this.vistaSweepBlend;
     const orbitAng =
       this.orbitPhase * dive01 +
       victoryOrbit +
-      this.parallaxYaw * (1.0 - dive01 * 0.65) * (1.0 - this.victoryOrbitBlend);
+      vistaOrbit +
+      this.parallaxYaw * (1.0 - dive01 * 0.65) * (1.0 - this.victoryOrbitBlend) * (1.0 - this.vistaSweepBlend);
 
     let sx = 0;
     let sy = 0;
@@ -2352,15 +3412,16 @@ export class NewtonRenderer implements IRendererEngine {
         mat.envMapIntensity = 0.72;
         mat.needsUpdate = true;
       } else if (name.includes('brass')) {
+        const isSplitVessel = this.activeFrameShape === 'split';
         mat.color.set(vessel.trimColor);
         if (useSpecialty) {
           mat.color.lerp(this.tmpColor.set(pal.trimColor), 0.45);
         }
         mat.emissive.set(vessel.trimEmissive);
-        mat.emissiveIntensity = vessel.trimEmissiveIntensity;
-        mat.metalness = 0.94;
-        mat.roughness = 0.18;
-        mat.envMapIntensity = 0.88;
+        mat.emissiveIntensity = isSplitVessel ? Math.max(0.16, vessel.trimEmissiveIntensity) : vessel.trimEmissiveIntensity;
+        mat.metalness = isSplitVessel ? 0.96 : 0.94;
+        mat.roughness = isSplitVessel ? 0.14 : 0.18;
+        mat.envMapIntensity = isSplitVessel ? 1.06 : 0.88;
         mat.needsUpdate = true;
       } else if (name.includes('rim_glow')) {
         mat.color.set(vessel.trimColor);
@@ -2379,6 +3440,13 @@ export class NewtonRenderer implements IRendererEngine {
     if (this.floorMat.uniforms.uFrameShape) {
       this.floorMat.uniforms.uFrameShape.value = shapeIdx;
     }
+    if (this.floorMat.uniforms.uSplitBridge) {
+      this.floorMat.uniforms.uSplitBridge.value = chamber.frameShape === 'split' ? 1.0 : 0.0;
+    }
+    const isSplit = chamber.frameShape === 'split';
+    if (this.submergedInnerRing) this.submergedInnerRing.visible = !isSplit;
+    if (this.splitMiniAstrolabeLeft) this.splitMiniAstrolabeLeft.visible = isSplit;
+    if (this.splitMiniAstrolabeRight) this.splitMiniAstrolabeRight.visible = isSplit;
     if (this.resonanceRingMat) {
       this.resonanceRingMat.uniforms.uFrameShape.value = shapeIdx;
     }
@@ -2669,6 +3737,9 @@ export class NewtonRenderer implements IRendererEngine {
 
   spawnBurstParticles(x: number, y: number, colorHex: string, count: number): void {
     const isSunlitTitle = this.prevIsTitleMode;
+    // Belt-and-suspenders guard (#179 Catch #1): NEVER spawn floating shards in open sky outside Start rim!
+    if (isSunlitTitle && Math.hypot(x, y) > 0.95) return;
+    const isZen = this.isCurrentlyZenMode;
     const effectiveHex = isSunlitTitle
       ? (Math.random() < 0.55 ? '#ffe39b' : '#64ebfa')
       : colorHex;
@@ -2676,16 +3747,17 @@ export class NewtonRenderer implements IRendererEngine {
     const wx = x * ARENA_RADIUS;
     const wz = -y * ARENA_RADIUS;
 
-    // 1. Real 3D Shatter Debris Physics: luminous champagne/turquoise crystal glints on Title,
+    // 1. Real 3D Shatter Debris Physics: rainbow prism glints in Zen, champagne/turquoise on Title,
     //    faceted obsidian-and-mercury crystal shards in Combat!
     const shardCount = isSunlitTitle
       ? Math.min(12, Math.max(5, Math.round(count * 0.45)))
       : Math.min(44, Math.max(8, Math.round(count * 0.72)));
     const shatterIntensity = isSunlitTitle ? 0.62 : count >= 30 ? 1.28 : count >= 18 ? 1.05 : 0.85;
-    this.shatterSystem.spawnShatter(wx, 0.14, wz, effectiveHex, shardCount, shatterIntensity, isSunlitTitle);
+    const shardMode: boolean | 'rainbow' = isZen ? 'rainbow' : isSunlitTitle;
+    this.shatterSystem.spawnShatter(wx, 0.14, wz, effectiveHex, shardCount, shatterIntensity, shardMode);
 
     // Trigger subtle impact camera punch on energetic multi-shreds / ruptures (combat only)
-    if (!isSunlitTitle && count >= 18) {
+    if (!isSunlitTitle && !isZen && count >= 18) {
       this.triggerCameraPunch(Math.min(0.85, (count - 10) / 38));
     }
 
@@ -2743,12 +3815,14 @@ export class NewtonRenderer implements IRendererEngine {
     // Clear leftover dark combat shards & sparks immediately when returning to the sunlit Title Conservatory!
     if (data.isTitleMode && !this.prevIsTitleMode) {
       this.shatterSystem.clear();
+      this.prevBubbleMap.clear();
       for (let i = 0; i < MAX_PARTICLES; i++) {
         this.particles[i].active = false;
       }
     }
+    this.isCurrentlyZenMode = Boolean(data.isZenMode);
 
-    // Sync theme, chamber & 5-World Act Index (honors live Chambers Atlas previewAct in Title mode!)
+    // Sync theme, chamber & 5-World Act Index (honors live Chambers Atlas previewAct & Zen 5-World switcher!)
     if (data.theme.id !== this.activeTheme.id) {
       this.applyTheme(data.theme);
     }
@@ -2762,11 +3836,13 @@ export class NewtonRenderer implements IRendererEngine {
       typeof data.previewActIndex === 'number' && data.previewActIndex >= 1 && data.previewActIndex <= 5
         ? Math.round(data.previewActIndex)
         : null;
+    const explicitAct =
+      typeof data.actIndex === 'number' && data.actIndex >= 1 && data.actIndex <= 5
+        ? Math.round(data.actIndex)
+        : null;
     const desiredActIdx = data.isTitleMode
       ? (framePreview ?? this.previewActOverride ?? 1)
-      : typeof data.actIndex === 'number' && data.actIndex >= 1 && data.actIndex <= 5
-        ? Math.round(data.actIndex)
-        : ACT_ID_TO_INDEX[data.chamber.actId] ?? 1;
+      : (explicitAct ?? ACT_ID_TO_INDEX[data.chamber.actId] ?? 1);
     if (desiredActIdx !== this.activeActIndex) {
       this.activeActIndex = desiredActIdx;
       this.worldShiftFlash = 1.0;
@@ -2778,6 +3854,17 @@ export class NewtonRenderer implements IRendererEngine {
       this.worldShiftFlash = Math.max(0, this.worldShiftFlash - safeDt / 0.70);
     }
 
+    // Smooth Live WebAudio FFT Bands (zero-GC) for Tetris-Effect Synesthetic World + Liquid + Astrolabe Resonance!
+    const ab = data.audioBands;
+    const rawBass = ab ? THREE.MathUtils.clamp(ab.bass, 0, 1) : 0;
+    const rawMid = ab ? THREE.MathUtils.clamp(ab.mid, 0, 1) : 0;
+    const rawTreble = ab ? THREE.MathUtils.clamp(ab.treble, 0, 1) : 0;
+    const rawBeat = ab ? THREE.MathUtils.clamp(ab.beatPulse, 0, 1) : 0;
+    const fftLerp = Math.min(1, safeDt * 14.0);
+    this.smoothAudioBass += (rawBass - this.smoothAudioBass) * fftLerp;
+    this.smoothBeatPulse += (rawBeat - this.smoothBeatPulse) * fftLerp;
+    this.gpuFluid.setAudioResonance(this.smoothAudioBass, this.smoothBeatPulse);
+
     // 1. Upload CPU fluid hint & step High-Res WebGL2 GPU Optical Fluid FBOs!
     this.uploadFluidTexture(data);
     this.stepGpuOpticalFluid(data, safeDt);
@@ -2786,7 +3873,13 @@ export class NewtonRenderer implements IRendererEngine {
     // 2. Update Thin-Film & Caustics Shader Uniforms
     const u = this.membraneMat.uniforms;
     u.uTime.value = data.time;
-    u.uCatenoidCurvature.value = data.chamber.catenoidCurvature;
+    const catBreath = typeof data.catenoidBreath === 'number' ? data.catenoidBreath : 0;
+    u.uCatenoidCurvature.value = data.chamber.catenoidCurvature + catBreath * 0.18;
+    if (this.activeChamberMesh && data.chamber.frameShape === 'catenoid') {
+      this.activeChamberMesh.scale.set(ARENA_RADIUS, ARENA_RADIUS * (1.0 + catBreath * 0.20), ARENA_RADIUS);
+    } else if (this.activeChamberMesh) {
+      this.activeChamberMesh.scale.setScalar(ARENA_RADIUS);
+    }
     u.uRimDanger.value = data.rimDanger;
     u.uHitstopFlash.value = data.hitstopFlash;
     u.uTouchPos.value.set(data.touchPos.x, data.touchPos.y, data.touchActive ? 1 : 0);
@@ -2880,13 +3973,19 @@ export class NewtonRenderer implements IRendererEngine {
     this.smoothExternalZoom += (targetZoom - this.smoothExternalZoom) * Math.min(1, safeDt * 7.5);
     const shiftVal = Math.max(this.worldShiftFlash, this.gpuFluid.getWorldShiftBloom());
     if (u.uWorldShift) u.uWorldShift.value = shiftVal;
+    if (u.uAudioBass) u.uAudioBass.value = this.smoothAudioBass;
+    if (u.uBeatPulse) u.uBeatPulse.value = this.smoothBeatPulse;
+    if (this.floorMat.uniforms.uAudioBass) this.floorMat.uniforms.uAudioBass.value = this.smoothAudioBass;
+    if (this.floorMat.uniforms.uBeatPulse) this.floorMat.uniforms.uBeatPulse.value = this.smoothBeatPulse;
+
     if (this.bloomPass) {
       this.bloomPass.strength =
         0.16 +
         this.smoothOverdrive * 0.12 +
         chainBloom * 0.12 +
         data.hitstopFlash * 0.08 +
-        shiftVal * 0.07;
+        shiftVal * 0.07 +
+        this.smoothBeatPulse * 0.035;
     }
     this.updateChamberDangerGlow(data.time, data.rimDanger, this.smoothResonance, this.smoothOverdrive);
     this.updateResonanceBezelRing(data.time, this.smoothResonance, this.smoothOverdrive, data.isTitleMode);
@@ -2906,15 +4005,36 @@ export class NewtonRenderer implements IRendererEngine {
     this.vesselTiltZ += (targetRotZ - this.vesselTiltZ) * gimAlpha;
     this.vesselPivot.rotation.set(this.vesselTiltX, 0, this.vesselTiltZ);
 
-    // Animate submerged counter-rotating astrolabe rings
-    if (this.submergedOuterRing) this.submergedOuterRing.rotation.z = data.time * 0.12;
-    if (this.submergedInnerRing) this.submergedInnerRing.rotation.z = -data.time * 0.21;
+    // Trigger 1.9s Skippable Monument Valley Panoramic Vista Sweep on World arrival (cancels instantly on touch!)
+    const curVistaPulse = typeof data.vistaPulse === 'number' ? data.vistaPulse : 0;
+    if (!data.isTitleMode && curVistaPulse > 0.72 && this.prevVistaPulse <= 0.72) {
+      this.vistaSweepTimer = 0;
+      this.vistaSweepSign = this.activeActIndex % 2 === 0 ? -1 : 1;
+    }
+    if (data.touchActive && this.vistaSweepTimer < 1.9) {
+      this.vistaSweepTimer = 1.9;
+    }
+    this.prevVistaPulse = curVistaPulse;
 
-    // 6. Animate Hazards, Wave-Surfing 3D Enemies, Dew Orbs, Boss, Effects, Shatter Physics & Deep Cast Shadows!
+    // Animate submerged counter-rotating astrolabe rings (single OR Twin-Vessel dual mini condensers) with live FFT beat!
+    this.astrolabeAngleOuter += safeDt * (0.12 + this.smoothBeatPulse * 0.28 + this.smoothOverdrive * 0.18);
+    this.astrolabeAngleInner -= safeDt * (0.21 + this.smoothAudioBass * 0.36 + this.smoothOverdrive * 0.25);
+    if (this.submergedOuterRing) this.submergedOuterRing.rotation.z = this.astrolabeAngleOuter;
+    if (this.submergedInnerRing) this.submergedInnerRing.rotation.z = this.astrolabeAngleInner;
+    if (this.splitMiniAstrolabeLeft) this.splitMiniAstrolabeLeft.rotation.z = this.astrolabeAngleInner * 1.15;
+    if (this.splitMiniAstrolabeRight) this.splitMiniAstrolabeRight.rotation.z = -this.astrolabeAngleInner * 1.15;
+    if (this.submergedOuterMat) this.submergedOuterMat.emissiveIntensity = 0.35 + this.smoothBeatPulse * 0.42;
+    if (this.submergedInnerMat) this.submergedInnerMat.emissiveIntensity = 0.40 + this.smoothAudioBass * 0.48;
+    this.underLight.intensity = (this.activeActIndex === 5 ? 0.92 : 1.05) + this.smoothBeatPulse * 0.35;
+
+    // 6. Animate Floating 3D Soap Bubbles, Lasso, Milestone 2 Spectacles, Hazards, Enemies, Dews, Boss & Relic Gallery!
+    this.updateBubblesAndLasso(data, safeDt);
+    this.updateMilestone2Spectacles(data, safeDt);
     this.updateHazards(data);
     this.updateEnemies(data, safeDt);
     this.updateDews(data);
     this.updateBoss(data, safeDt);
+    this.updateRelicGallery(data, safeDt);
     this.updateThumbRing(data);
     this.updateOnboardingGuide(data, safeDt);
     this.updatePulses(data.pulses, data.time);
@@ -2950,7 +4070,9 @@ export class NewtonRenderer implements IRendererEngine {
       data.chamber.frameShape === 'catenoid' ||
       data.chamber.catenoidCurvature >= 0.18 ||
       data.boss !== null;
-    this.targetTiltRad = THREE.MathUtils.degToRad(isDramatic3D ? 31.0 : 27.0);
+    this.targetTiltRad = THREE.MathUtils.degToRad(
+      data.isZenMode ? 29.0 : isDramatic3D ? 31.0 : 27.0
+    );
 
     const extPunch = typeof data.cameraPunch === 'number' ? data.cameraPunch : 0;
     const px = data.parallaxTarget ? data.parallaxTarget.x : data.touchActive ? data.touchPos.x : 0;
@@ -2966,16 +4088,23 @@ export class NewtonRenderer implements IRendererEngine {
       py
     );
 
-    // 7b. Update Living 5-World Full-Screen 3D Environment System!
+    // 7b. Update Living 5-World Full-Screen 3D Environment System with Live WebAudio FFT + Boss Phase + Vista Pulse!
     const comboEnergy = typeof data.combo === 'number' ? THREE.MathUtils.clamp(data.combo / 4.0, 0, 1.5) : 0;
-    this.worldEnv?.update(data.time, safeDt, {
-      combo: comboEnergy,
-      overdrive: this.smoothOverdrive,
-      danger: THREE.MathUtils.clamp(data.rimDanger, 0, 1),
-      parallaxX: px,
-      parallaxY: py,
-      isTitle: data.isTitleMode,
-    });
+    const effBossPhase = typeof data.bossPhase === 'number' ? data.bossPhase : (data.boss ? data.boss.phaseIndex : 0);
+    this.worldIntensityState.combo = comboEnergy;
+    this.worldIntensityState.overdrive = this.smoothOverdrive;
+    this.worldIntensityState.danger = THREE.MathUtils.clamp(data.rimDanger, 0, 1);
+    this.worldIntensityState.parallaxX = px;
+    this.worldIntensityState.parallaxY = py;
+    this.worldIntensityState.isTitle = data.isTitleMode;
+    this.worldIntensityState.bass = this.smoothAudioBass;
+    this.worldIntensityState.mid = rawMid;
+    this.worldIntensityState.treble = rawTreble;
+    this.worldIntensityState.beatPulse = this.smoothBeatPulse;
+    this.worldIntensityState.bossPhase = effBossPhase;
+    this.worldIntensityState.bossActive = data.boss !== null;
+    this.worldIntensityState.vistaPulse = typeof data.vistaPulse === 'number' ? data.vistaPulse : 0;
+    this.worldEnv?.update(data.time, safeDt, this.worldIntensityState as WorldIntensityState);
 
     // 7. Render with selective HDR UnrealBloom (or fast direct WebGL2 render on Low tier)
     if (this.composer && this.quality.bloomEnabled) {
@@ -3236,7 +4365,26 @@ export class NewtonRenderer implements IRendererEngine {
       pushShadow(g.position.x, g.position.y + 0.16, g.position.z, 0.18);
     }
 
-    // 4. Flying 3D Shatter Shards casting moving mid-air shadows across the deep basin!
+    // 4. Floating 3D Soap Bubble Cages casting elevated parallax shadows onto the deep -1.81m basin!
+    for (let i = 0; i < this.bubbleSlots.length; i++) {
+      const bm = this.bubbleSlots[i].mesh;
+      if (!bm.visible) continue;
+      pushShadow(bm.position.x, bm.position.y, bm.position.z, Math.max(0.28, bm.scale.x * 0.92));
+    }
+
+    // 5. Boss 1 Amber Brood Egg Pods cast shadows
+    for (let i = 0; i < this.broodEggSlots.length; i++) {
+      const er = this.broodEggSlots[i].root;
+      if (!er.visible) continue;
+      pushShadow(er.position.x, er.position.y + 0.18, er.position.z, 0.28);
+    }
+
+    // 6. Floating 3D Boss Relic Gallery Sculpture cast shadow
+    if (this.relicStageGroup.visible && this.relicModel) {
+      pushShadow(0, 1.0, 0.12, 0.96);
+    }
+
+    // 6. Flying 3D Shatter Shards casting moving mid-air shadows across the deep basin!
     this.shardShadowBuf.length = 0;
     this.shatterSystem.collectShadowCasters(this.shardShadowBuf, 24);
     for (let i = 0; i < this.shardShadowBuf.length; i++) {
@@ -3322,10 +4470,10 @@ export class NewtonRenderer implements IRendererEngine {
     deepHex: string,
     edgeHex: string,
     isBoss: boolean,
-    enemyKind?: EnemyKind
+    enemyKind?: string
   ): THREE.ShaderMaterial[] {
     const coreMats: THREE.ShaderMaterial[] = [];
-    const ceramicPal = enemyKind ? ENEMY_CERAMIC_PALETTES[enemyKind] : null;
+    const ceramicPal = enemyKind ? (ENEMY_CERAMIC_PALETTES[enemyKind] ?? null) : null;
 
     root.traverse((child) => {
       if (!(child instanceof THREE.Mesh)) return;
@@ -3403,8 +4551,14 @@ export class NewtonRenderer implements IRendererEngine {
           nm.includes('body') ||
           nm.includes('carapace') ||
           nm.includes('siphon_shell') ||
-          nm.includes('twin_hulls');
-        const isTrim = nm.includes('crest') || nm.includes('gold') || nm.includes('ring_outer');
+          nm.includes('twin_hulls') ||
+          nm.includes('shell_upper') ||
+          nm.includes('shell_lower');
+        const isTrim =
+          nm.includes('crest') ||
+          nm.includes('gold') ||
+          nm.includes('ring_outer') ||
+          nm.includes('spinneret_crown');
         const col = new THREE.Color(
           isBody ? ceramicPal.bodyHex : isTrim ? ceramicPal.trimHex : ceramicPal.limbHex
         );
@@ -3498,40 +4652,81 @@ export class NewtonRenderer implements IRendererEngine {
         this.enemyGroup.add(vis.root);
       }
 
-      const wx = e.x * ARENA_RADIUS;
-      const wz = -e.y * ARENA_RADIUS;
-      const sy = this.sampleSurfaceHeight(e.x, e.y, data);
-      const slope = this.sampleSurfaceSlope(e.x, e.y, data);
-      const spd = Math.hypot(e.vx, e.vy);
-      vis.gaitPhase += dt * (7.5 + spd * 24.0);
-
-      const bob = Math.sin(data.time * 5.2 + e.phase) * 0.028;
-      vis.root.position.set(wx, sy + 0.032 + bob, wz);
-
-      // Wave-surfing 3D pitch & roll: creatures visibly rear up on Gold crests & tilt into craters!
-      const pitchWave = THREE.MathUtils.clamp(slope.y * 0.55, -0.34, 0.34);
-      const rollWave = THREE.MathUtils.clamp(-slope.x * 0.55, -0.34, 0.34);
-      vis.root.rotation.x += (pitchWave - vis.root.rotation.x) * Math.min(1, dt * 10.0);
-      vis.root.rotation.z += (rollWave - vis.root.rotation.z) * Math.min(1, dt * 10.0);
-
-      // Scaled up ~1.55x into heroic high-contrast ceramic/jewel sculptures with instant 0.1s readability!
+      const trappedBubble = this.trappedEnemyMap.get(e.id);
       const baseScale = Math.max(0.40, e.radius * ARENA_RADIUS * 2.52);
-      vis.model.scale.setScalar(baseScale);
 
-      // Orient cleanly toward movement velocity with dynamic banking
-      if (e.kind === 'capillary_spider' || e.kind === 'rival_skimmer' || e.kind === 'thermal_mite') {
-        if (spd > 0.015) {
-          const targetYaw = Math.atan2(e.vx, -e.vy);
-          vis.model.rotation.y = targetYaw;
-        }
-        vis.model.rotation.z = Math.sin(vis.gaitPhase) * (e.kind === 'capillary_spider' ? 0.13 : 0.08);
+      if (trappedBubble) {
+        // Enemy is caged inside a floating 3D Iridescent Soap Bubble — lift & gently tumble in zero-G!
+        const bRadWorld = Math.max(0.26, trappedBubble.radius * ARENA_RADIUS);
+        const bSy = this.sampleSurfaceHeight(trappedBubble.x, trappedBubble.y, data);
+        const bubbleCenterY = bSy + trappedBubble.altitude + bRadWorld * 0.78;
+        const slotIdx = Math.max(0, trappedBubble.trappedEnemyIds.indexOf(e.id));
+        const multiCount = Math.max(1, trappedBubble.trappedEnemyIds.length);
+        const orbitR = multiCount > 1 ? bRadWorld * 0.34 : 0.0;
+        const orbitAng = data.time * 2.2 + (slotIdx / multiCount) * Math.PI * 2;
+        const wx = trappedBubble.x * ARENA_RADIUS + Math.cos(orbitAng) * orbitR;
+        const wz = -trappedBubble.y * ARENA_RADIUS + Math.sin(orbitAng) * orbitR;
+        const floatBob = Math.sin(data.time * 3.8 + e.phase) * 0.05;
+
+        vis.root.position.set(wx, bubbleCenterY + floatBob, wz);
+        vis.root.rotation.x = Math.sin(data.time * 2.6 + e.phase) * 0.55;
+        vis.root.rotation.z = Math.cos(data.time * 2.1 + e.phase) * 0.48;
+        vis.model.rotation.y = data.time * 2.8 + e.phase;
+        vis.model.scale.setScalar(baseScale * 0.88);
+        vis.wakeMesh.visible = false;
       } else {
-        vis.model.rotation.y = data.time * (e.kind === 'prism_sentinel' ? 1.55 : 0.92) + e.phase;
-      }
+        const wx = e.x * ARENA_RADIUS;
+        const wz = -e.y * ARENA_RADIUS;
+        const sy = this.sampleSurfaceHeight(e.x, e.y, data);
+        const slope = this.sampleSurfaceSlope(e.x, e.y, data);
+        const spd = Math.hypot(e.vx, e.vy);
+        vis.gaitPhase += dt * (7.5 + spd * 24.0);
 
-      // Expressive articulated sub-part animation (stepping legs, pulsing prisms, orbiting skimmer blades!)
+        const bob = Math.sin(data.time * 5.2 + e.phase) * 0.028;
+        vis.root.position.set(wx, sy + 0.032 + bob, wz);
+        vis.wakeMesh.visible = true;
+
+        // Wave-surfing 3D pitch & roll: creatures visibly rear up on Gold crests & tilt into craters!
+        const pitchWave = THREE.MathUtils.clamp(slope.y * 0.55, -0.34, 0.34);
+        const rollWave = THREE.MathUtils.clamp(-slope.x * 0.55, -0.34, 0.34);
+        vis.root.rotation.x += (pitchWave - vis.root.rotation.x) * Math.min(1, dt * 10.0);
+        vis.root.rotation.z += (rollWave - vis.root.rotation.z) * Math.min(1, dt * 10.0);
+
+        // Scaled up ~1.55x into heroic high-contrast jewel sculptures with instant 0.05s readability!
+        vis.model.scale.setScalar(baseScale);
+
+        // Orient cleanly toward movement velocity with dynamic banking (honors ecologyRole: manta | weaver | mimic!)
+        const extRole = (e as EnemyEntity & { ecologyRole?: string }).ecologyRole;
+        const kindStr = extRole ?? (e.kind as string);
+        if (
+          kindStr === 'capillary_spider' ||
+          kindStr === 'rival_skimmer' ||
+          kindStr === 'thermal_mite' ||
+          kindStr === 'wave_manta' ||
+          kindStr === 'manta' ||
+          kindStr === 'silk_weaver' ||
+          kindStr === 'weaver'
+        ) {
+          if (spd > 0.015) {
+            const targetYaw = Math.atan2(e.vx, -e.vy);
+            vis.model.rotation.y = targetYaw;
+          }
+          const isManta = kindStr === 'wave_manta' || kindStr === 'manta';
+          vis.model.rotation.z = isManta
+            ? THREE.MathUtils.clamp(-e.vx * 0.55, -0.42, 0.42)
+            : Math.sin(vis.gaitPhase) * (kindStr === 'capillary_spider' ? 0.13 : 0.08);
+        } else {
+          vis.model.rotation.y = data.time * (kindStr === 'prism_sentinel' ? 1.55 : 0.92) + e.phase;
+        }
+      }
+      const spd = Math.hypot(e.vx, e.vy);
+      const extEnemy = e as EnemyEntity & { mimicRevealed?: boolean; state?: string };
+      const mimicOpen = Boolean(extEnemy.mimicRevealed || extEnemy.state === 'revealed' || extEnemy.state === 'chasing');
+
+      // Expressive articulated sub-part animation (stepping legs, manta wings, weaver crown, mimic jaws!)
       const stepSin = Math.sin(vis.gaitPhase);
       const stepCos = Math.cos(vis.gaitPhase);
+      const mantaFlap = Math.sin(data.time * (5.8 + spd * 6.5) + e.phase) * 0.38;
       vis.model.traverse((child) => {
         if (child.name === 'legs_a') {
           child.position.y = Math.max(0, stepSin) * 0.075;
@@ -3541,6 +4736,25 @@ export class NewtonRenderer implements IRendererEngine {
           child.rotation.x = -stepCos * 0.14;
         } else if (child.name === 'legs') {
           child.position.y = Math.sin(vis.gaitPhase) * 0.04;
+        } else if (child.name === 'wing_left') {
+          child.rotation.z = mantaFlap;
+        } else if (child.name === 'wing_right') {
+          child.rotation.z = -mantaFlap;
+        } else if (child.name === 'spinneret_crown') {
+          child.rotation.y = data.time * 3.4 + e.phase;
+        } else if (child.name === 'shell_upper') {
+          const targetOpen = mimicOpen ? -0.88 : 0.0;
+          child.rotation.x += (targetOpen - child.rotation.x) * Math.min(1, dt * 11.0);
+          child.position.y = mimicOpen ? 0.12 : 0.0;
+        } else if (child.name === 'shell_lower') {
+          const targetOpen = mimicOpen ? 0.68 : 0.0;
+          child.rotation.x += (targetOpen - child.rotation.x) * Math.min(1, dt * 11.0);
+          child.position.y = mimicOpen ? -0.08 : 0.0;
+        } else if (child.name === 'jaws_ruby') {
+          child.visible = mimicOpen;
+          if (mimicOpen) {
+            child.scale.setScalar(1.0 + Math.sin(data.time * 16.0 + e.phase) * 0.10);
+          }
         } else if (child.name === 'ring_inner') {
           child.rotation.x = data.time * 3.1 + e.phase;
           child.rotation.z = data.time * 2.1;
@@ -3588,14 +4802,16 @@ export class NewtonRenderer implements IRendererEngine {
   }
 
   private createEnemyVisual(enemy: EnemyEntity): EnemyVisual | undefined {
-    const key = ENEMY_MODEL_KEYS[enemy.kind];
-    const tpl = this.modelTemplates.get(key);
+    const extRole = (enemy as EnemyEntity & { ecologyRole?: string }).ecologyRole;
+    const kindKey = extRole ?? (enemy.kind as string);
+    const key = ENEMY_MODEL_KEYS[kindKey] ?? 'enemy_spider';
+    const tpl = this.modelTemplates.get(key) ?? this.modelTemplates.get('enemy_spider');
     if (!tpl) return undefined;
 
     const root = new THREE.Group();
     const model = this.cloneWithUniqueMaterials(tpl);
-    const prismPal = ENEMY_PRISM_COLORS[enemy.kind];
-    const coreMats = this.upgradeSculptureMaterials(model, prismPal.deep, prismPal.edge, false, enemy.kind);
+    const prismPal = ENEMY_PRISM_COLORS[kindKey] ?? ENEMY_PRISM_COLORS.capillary_spider;
+    const coreMats = this.upgradeSculptureMaterials(model, prismPal.deep, prismPal.edge, false, kindKey);
     root.add(model);
 
     // Crisp physical liquid-surface wake indentation & grounding shadow ring (zero-leak shared unitPlaneGeom!)
@@ -3619,7 +4835,609 @@ export class NewtonRenderer implements IRendererEngine {
     wakeMesh.renderOrder = 4;
     root.add(wakeMesh);
 
-    return { kind: enemy.kind, root, model, wakeMat, coreMats, gaitPhase: enemy.phase };
+    return { kind: enemy.kind, root, model, wakeMesh, wakeMat, coreMats, gaitPhase: enemy.phase };
+  }
+
+  /**
+   * Animates floating 3D Iridescent Soap Bubble Cages, feeds bubble-lift liquid pedestals to
+   * GpuOpticalFluid/thinFilmShader, bursts 36 elevated rainbow crystal shards on pop, and renders
+   * the live luminous 3D Lasso loop preview ribbon!
+   */
+  private updateBubblesAndLasso(data: ExtendedRenderFrameData, dt: number): void {
+    this.trappedEnemyMap.clear();
+    const bubbles = data.bubbles ?? [];
+    const skyPal = this.getActiveSkyPalette();
+
+    this.tmpActiveIds.clear();
+    let newestLiftBubble: SoapBubbleCage | null = null;
+
+    for (let i = 0; i < MAX_BUBBLES; i++) {
+      const slot = this.bubbleSlots[i];
+      const b = bubbles[i];
+      if (!b) {
+        slot.mesh.visible = false;
+        continue;
+      }
+      this.tmpActiveIds.add(b.id);
+      for (let t = 0; t < b.trappedEnemyIds.length; t++) {
+        this.trappedEnemyMap.set(b.trappedEnemyIds[t], b);
+      }
+
+      const wx = b.x * ARENA_RADIUS;
+      const wz = -b.y * ARENA_RADIUS;
+      const sy = this.sampleSurfaceHeight(b.x, b.y, data);
+      const worldRad = Math.max(0.28, b.radius * ARENA_RADIUS);
+      const inflate = Math.min(1.0, Math.sqrt(Math.max(0.05, b.age / 0.24)));
+      const hoverBob = Math.sin(data.time * 2.8 + b.id * 1.7) * 0.045;
+      const wy = sy + b.altitude + worldRad * 0.78 + hoverBob;
+
+      slot.mesh.visible = true;
+      slot.mesh.position.set(wx, wy, wz);
+      slot.mesh.scale.setScalar(worldRad * inflate);
+
+      const u = slot.mat.uniforms;
+      u.uTime.value = data.time;
+      u.uHue.value = b.hue;
+      u.uPop.value = b.popping ? 1.0 : 0.0;
+      u.uHasTrapped.value = b.trappedEnemyIds.length > 0 ? 1.0 : 0.0;
+      u.uBeatPulse.value = this.smoothBeatPulse;
+      (u.uSkyTop.value as THREE.Color).copy(skyPal.skyTop);
+      (u.uSkyHorizon.value as THREE.Color).copy(skyPal.skyHorizon);
+
+      // Inject concentric lifted liquid crown into GPU optical fluid on freshly inflating bubbles!
+      const prev = this.prevBubbleMap.get(b.id);
+      if (!prev) {
+        this.gpuFluid.injectBubbleLift(b.x, b.y, Math.max(0.16, b.radius), 1.05);
+      }
+      if (!newestLiftBubble || b.age < newestLiftBubble.age) {
+        newestLiftBubble = b;
+      }
+
+      // Burst 36 rainbow crystal shards at elevated 3D bubble altitude the exact frame popping starts!
+      if (b.popping && (!prev || !prev.popped)) {
+        this.tmpColor.setHSL(b.hue % 1.0, 0.92, 0.68);
+        this.shatterSystem.spawnShatter(wx, wy, wz, `#${this.tmpColor.getHexString()}`, 36, 1.32, 'rainbow');
+        this.gpuFluid.injectChainPop(b.x, b.y, Math.max(0.24, b.radius * 1.45), 1.15);
+        if (b.trappedEnemyIds.length > 0) {
+          this.triggerCameraPunch(Math.min(0.92, 0.45 + b.trappedEnemyIds.length * 0.18));
+        }
+      }
+      this.prevBubbleMap.set(b.id, {
+        wx,
+        wy,
+        wz,
+        hue: b.hue,
+        trapped: b.trappedEnemyIds.length,
+        popped: b.popping || Boolean(prev?.popped),
+      });
+    }
+
+    // If a bubble vanished instantaneously (popped on the same tick before popping flag persisted), burst shards!
+    for (const [id, info] of this.prevBubbleMap.entries()) {
+      if (!this.tmpActiveIds.has(id)) {
+        if (!info.popped) {
+          this.tmpColor.setHSL(info.hue % 1.0, 0.92, 0.68);
+          this.shatterSystem.spawnShatter(info.wx, info.wy, info.wz, `#${this.tmpColor.getHexString()}`, 36, 1.28, 'rainbow');
+          if (info.trapped > 0) {
+            this.triggerCameraPunch(Math.min(0.88, 0.40 + info.trapped * 0.16));
+          }
+        }
+        this.prevBubbleMap.delete(id);
+      }
+    }
+
+    // Drive thinFilmShader.ts 3D catenoid liquid pedestal underneath the active floating soap bubble!
+    if (this.membraneMat.uniforms.uBubblePos) {
+      const bp = this.membraneMat.uniforms.uBubblePos.value as THREE.Vector4;
+      if (newestLiftBubble) {
+        const pedestalFade = Math.max(0.0, 1.0 - newestLiftBubble.altitude * 0.85);
+        bp.set(
+          newestLiftBubble.x,
+          newestLiftBubble.y,
+          Math.max(0.14, newestLiftBubble.radius),
+          THREE.MathUtils.clamp(pedestalFade, 0.15, 1.0)
+        );
+      } else {
+        bp.set(0, 0, 0, 0);
+      }
+    }
+
+    // Render live glowing 3D Lasso loop preview ribbon & feed uLassoGlow golden tension halo (#169)!
+    if (this.lassoRibbonMesh && this.lassoRibbonMat && this.lassoRibbonPositions) {
+      const pts = data.lassoPreview;
+      if (!pts || pts.length < 3 || data.isTitleMode) {
+        this.lassoRibbonMesh.visible = false;
+        if (this.membraneMat.uniforms.uLassoGlow) {
+          (this.membraneMat.uniforms.uLassoGlow.value as THREE.Vector4).set(0, 0, 0, 0);
+        }
+        if (this.floorMat.uniforms.uLassoGlow) {
+          (this.floorMat.uniforms.uLassoGlow.value as THREE.Vector4).set(0, 0, 0, 0);
+        }
+      } else {
+        this.lassoRibbonMesh.visible = true;
+        const arr = this.lassoRibbonPositions;
+        const lastIdx = pts.length - 1;
+        const closeDist = Math.hypot(pts[lastIdx].x - pts[0].x, pts[lastIdx].y - pts[0].y);
+        const closing01 = THREE.MathUtils.clamp(1.0 - (closeDist - 0.12) / 0.42, 0, 1);
+        const hw = 0.042 + closing01 * 0.022;
+
+        // Compute loop centroid & radius for liquid surface golden tension halo (uLassoGlow)
+        let sumX = 0;
+        let sumY = 0;
+        for (let j = 0; j < pts.length; j++) {
+          sumX += pts[j].x;
+          sumY += pts[j].y;
+        }
+        const cxLoop = sumX / pts.length;
+        const cyLoop = sumY / pts.length;
+        let maxR = 0.12;
+        for (let j = 0; j < pts.length; j++) {
+          const d = Math.hypot(pts[j].x - cxLoop, pts[j].y - cyLoop);
+          if (d > maxR) maxR = d;
+        }
+        const lg = data.lassoGlow;
+        const glowX = lg && lg.strength > 0.01 ? lg.x : cxLoop;
+        const glowY = lg && lg.strength > 0.01 ? lg.y : cyLoop;
+        const glowR = lg && lg.strength > 0.01 ? Math.min(0.45, Math.max(0.10, lg.radius)) : Math.min(0.45, maxR);
+        const glowS = lg && lg.strength > 0.01 ? THREE.MathUtils.clamp(lg.strength, 0, 1) : 0.35 + closing01 * 0.65;
+        if (this.membraneMat.uniforms.uLassoGlow) {
+          (this.membraneMat.uniforms.uLassoGlow.value as THREE.Vector4).set(glowX, glowY, glowR, glowS);
+        }
+        if (this.floorMat.uniforms.uLassoGlow) {
+          (this.floorMat.uniforms.uLassoGlow.value as THREE.Vector4).set(glowX, glowY, glowR, glowS);
+        }
+        this.gpuFluid.injectLassoTension(glowX, glowY, glowR, glowS * 0.65);
+
+        for (let k = 0; k <= MAX_LASSO_SEGS; k++) {
+          const frac = (k / MAX_LASSO_SEGS) * lastIdx;
+          const i0 = Math.min(lastIdx, Math.floor(frac));
+          const i1 = Math.min(lastIdx, i0 + 1);
+          const f = frac - i0;
+          const ax = pts[i0].x + (pts[i1].x - pts[i0].x) * f;
+          const ay = pts[i0].y + (pts[i1].y - pts[i0].y) * f;
+
+          const pPrev = pts[Math.max(0, i0 - 1)];
+          const pNext = pts[Math.min(lastIdx, i1 + 1)];
+          const dx = (pNext.x - pPrev.x) * ARENA_RADIUS;
+          const dz = -(pNext.y - pPrev.y) * ARENA_RADIUS;
+          const len = Math.max(0.001, Math.hypot(dx, dz));
+          const px = -dz / len;
+          const pz = dx / len;
+
+          const wx = ax * ARENA_RADIUS;
+          const wz = -ay * ARENA_RADIUS;
+          const wy = 0.11 + closing01 * 0.04;
+          const o = k * 6;
+          arr[o] = wx - px * hw;
+          arr[o + 1] = wy;
+          arr[o + 2] = wz - pz * hw;
+          arr[o + 3] = wx + px * hw;
+          arr[o + 4] = wy;
+          arr[o + 5] = wz + pz * hw;
+        }
+        (this.lassoRibbonMesh.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+        this.lassoRibbonMat.uniforms.uTime.value = data.time;
+        this.lassoRibbonMat.uniforms.uClosing.value = closing01;
+        this.lassoRibbonMat.uniforms.uOpacity.value = 0.72 + closing01 * 0.25;
+      }
+    }
+    void dt;
+  }
+
+  /**
+   * Renders interactive 360-degree spinnable 3D Boss Relic Sculptures suspended in a museum
+   * spotlight above the sunlit conservatory when inspecting ATELIER -> RELICS!
+   */
+  private updateRelicGallery(data: ExtendedRenderFrameData, dt: number): void {
+    const rawIdx =
+      typeof data.relicPreviewBoss === 'number'
+        ? data.relicPreviewBoss
+        : this.relicOverrideBoss;
+    const validIdx =
+      rawIdx !== null && rawIdx >= 0 && rawIdx < BOSS_RELIC_KEYS.length
+        ? Math.round(rawIdx)
+        : null;
+
+    if (validIdx === null || !data.isTitleMode) {
+      this.relicStageGroup.visible = false;
+      if (this.relicLight) this.relicLight.intensity = 0;
+      return;
+    }
+
+    if (this.relicBossIndex !== validIdx || !this.relicModel) {
+      if (this.relicModel) {
+        this.relicPivot.remove(this.relicModel);
+        this.disposeObject(this.relicModel);
+        this.relicModel = null;
+      }
+      const key = BOSS_RELIC_KEYS[validIdx];
+      const tpl = this.modelTemplates.get(key);
+      if (tpl) {
+        const clone = this.cloneWithUniqueMaterials(tpl);
+        const pal = BOSS_PRISM_COLORS[key] ?? BOSS_PRISM_COLORS.boss_broodmother;
+        const frame = BOSS_RELIC_FRAMING[validIdx] ?? BOSS_RELIC_FRAMING[0];
+        this.relicCoreMats = this.upgradeSculptureMaterials(clone, pal.deep, pal.edge, true);
+        clone.scale.setScalar(frame.scale);
+        // Offset model vertically inside relicPivot so true 3D geometric center sits at (0,0,0)!
+        clone.position.set(0, -frame.centerY * frame.scale, 0);
+        this.relicPivot.add(clone);
+        this.relicModel = clone;
+        this.relicBossIndex = validIdx;
+        if (this.relicHaloMat) {
+          this.relicHaloMat.uniforms.uColor.value.set(pal.edge);
+        }
+      }
+    }
+
+    this.relicStageGroup.visible = true;
+    if (this.relicLight) this.relicLight.intensity = 1.95;
+    const bob = Math.sin(data.time * 1.9) * 0.065;
+
+    const extYaw = data.relicOrbit ? data.relicOrbit.yaw : this.relicYaw;
+    const extPitch = data.relicOrbit ? data.relicOrbit.pitch : this.relicPitch;
+
+    this.relicPivot.position.y = bob;
+    this.relicPivot.rotation.y = extYaw + data.time * 0.42;
+    this.relicPivot.rotation.x = THREE.MathUtils.clamp(extPitch, -0.78, 0.78);
+
+    if (this.relicModel) {
+      this.relicModel.traverse((child) => {
+        if (child.name === 'ring_outer') {
+          child.rotation.y = data.time * 0.95;
+        } else if (child.name === 'ring_inner') {
+          child.rotation.x = data.time * 1.35;
+          child.rotation.z = -data.time * 0.95;
+        } else if (child.name === 'accretion_disk') {
+          child.rotation.x = 0.28 + Math.sin(data.time * 0.8) * 0.05;
+          child.rotation.z = -0.18;
+          child.rotation.y = data.time * 1.75;
+        }
+      });
+      for (const cm of this.relicCoreMats) {
+        cm.uniforms.uTime.value = data.time;
+        cm.uniforms.uFlare.value = 0.25 + 0.18 * Math.sin(data.time * 2.6) + this.smoothBeatPulse * 0.35;
+      }
+    }
+
+    if (this.relicPedestalRing) {
+      this.relicPedestalRing.rotation.z = data.time * 0.32;
+    }
+    if (this.relicHaloMat) {
+      this.relicHaloMat.uniforms.uTime.value = data.time;
+      this.relicHaloMat.uniforms.uOpacity.value = 0.56 + this.smoothBeatPulse * 0.24;
+    }
+    void dt;
+  }
+
+  /**
+   * Milestone 2 Showstopping 3D Spectacles:
+   * - Silk Weaver taut golden 3D filaments + fluid tension crease (#149)
+   * - Boss 2 Helios sweeping volumetric 3D golden solar-lens beams
+   * - Boss 4 Rival Sovereign sculpted 3D amethyst-gold calligraphy nib + violet ribbon + fluid ink (#149)
+   * - Boss 5 Phase 3 relativistic event-horizon vortex + outer obsidian bezel fracture/levitation
+   * - Act 3 Borealis rotating translucent crystal prism gates
+   */
+  private updateMilestone2Spectacles(data: ExtendedRenderFrameData, dt: number): void {
+    // 1. Silk Weaver Taut Golden 3D Filaments + fluid tension crease
+    const filaments = data.silkFilaments ?? [];
+    for (let i = 0; i < MAX_SILK_FILAMENTS; i++) {
+      const slot = this.silkFilamentRibbons[i];
+      const f = filaments[i];
+      if (!f || data.isTitleMode) {
+        slot.mesh.visible = false;
+        continue;
+      }
+      slot.mesh.visible = true;
+      const cut = THREE.MathUtils.clamp(f.cutProgress, 0, 1);
+      slot.mat.color.set(cut > 0.25 ? '#ffffff' : '#ffe278');
+      slot.mat.opacity = 0.88 - cut * 0.35;
+
+      this.gpuFluid.injectSilkCrease(f.x1, f.y1, f.x2, f.y2, 0.85);
+
+      const x1 = f.x1 * ARENA_RADIUS;
+      const z1 = -f.y1 * ARENA_RADIUS;
+      const x2 = f.x2 * ARENA_RADIUS;
+      const z2 = -f.y2 * ARENA_RADIUS;
+      const dx = x2 - x1;
+      const dz = z2 - z1;
+      const len = Math.max(0.01, Math.hypot(dx, dz));
+      const px = -dz / len;
+      const pz = dx / len;
+
+      const segs = 14;
+      const arr = slot.positions;
+      const vib = (0.018 + cut * 0.075) * Math.sin(data.time * 48.0 + f.id * 2.1);
+      const baseHw = 0.032 + cut * 0.025;
+      for (let k = 0; k <= segs; k++) {
+        const t = k / segs;
+        const env = Math.sin(t * Math.PI);
+        const cx = x1 + dx * t + px * vib * env;
+        const cy = 0.08 + env * 0.14;
+        const cz = z1 + dz * t + pz * vib * env;
+        const hw = baseHw * (0.45 + 0.55 * env);
+        const o = k * 6;
+        arr[o] = cx - px * hw;
+        arr[o + 1] = cy;
+        arr[o + 2] = cz - pz * hw;
+        arr[o + 3] = cx + px * hw;
+        arr[o + 4] = cy;
+        arr[o + 5] = cz + pz * hw;
+      }
+      (slot.mesh.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+    }
+
+    // 2. Boss 2 Helios Rotating 3D Volumetric Golden Solar-Lens Beams (crossed H+V luminous fins!)
+    const beams = data.solarBeams ?? [];
+    const bx = data.boss ? data.boss.x * ARENA_RADIUS : 0;
+    const bz = data.boss ? -data.boss.y * ARENA_RADIUS : 0;
+    const bSy = data.boss ? this.sampleSurfaceHeight(data.boss.x, data.boss.y, data) : 0;
+    for (let i = 0; i < MAX_SOLAR_BEAMS; i++) {
+      const slot = this.solarBeamSlots[i];
+      const bm = beams[i];
+      if (!bm || bm.intensity <= 0.01 || data.isTitleMode) {
+        slot.group.visible = false;
+        continue;
+      }
+      slot.group.visible = true;
+      slot.group.position.set(bx, bSy + 0.24, bz);
+      slot.group.rotation.y = bm.angle;
+      const wScale = Math.max(0.55, bm.width * 4.2);
+      slot.group.scale.set(1.0, 1.0, wScale);
+      slot.mat.uniforms.uTime.value = data.time;
+      slot.mat.uniforms.uIntensity.value = THREE.MathUtils.clamp(bm.intensity * 1.15, 0, 1.25);
+    }
+
+    // 3. Boss 4 Rival Sovereign Sculpted 3D Amethyst-Gold Calligraphy Nib + Electric Royal-Violet Halo & Trail
+    const rs = data.rivalStylus;
+    if (rs && rs.active && !data.isTitleMode) {
+      const rx = rs.x * ARENA_RADIUS;
+      const rz = -rs.y * ARENA_RADIUS;
+      const rSy = this.sampleSurfaceHeight(rs.x, rs.y, data);
+      this.rivalNibGroup.visible = true;
+      this.rivalNibGroup.position.set(rx, rSy + 0.52 + Math.sin(data.time * 6.5) * 0.04, rz);
+      this.rivalNibGroup.rotation.z = THREE.MathUtils.clamp(-rs.vx * 0.45, -0.35, 0.35);
+      this.rivalNibGroup.rotation.x = THREE.MathUtils.clamp(rs.vy * 0.45, -0.35, 0.35);
+      this.rivalNibGroup.rotation.y = data.time * 2.2;
+      if (this.rivalNibMat) {
+        this.rivalNibMat.uniforms.uTime.value = data.time;
+        this.rivalNibMat.uniforms.uFlare.value = 0.72 + this.smoothBeatPulse * 0.45;
+      }
+      if (this.rivalHaloMesh && this.rivalHaloMat) {
+        this.rivalHaloMesh.visible = true;
+        this.rivalHaloMesh.position.set(rx, rSy + 0.09, rz);
+        this.rivalHaloMat.uniforms.uTime.value = data.time;
+        this.rivalHaloMat.uniforms.uOpacity.value = 0.84 + this.smoothBeatPulse * 0.16;
+      }
+
+      // Inject electric royal-violet counter-surfactant ink ridge into GpuOpticalFluid + thinFilmShader (#149)!
+      this.gpuFluid.injectRivalStylus(rs.x, rs.y, rs.vx, rs.vy, 1.0);
+      if (this.membraneMat.uniforms.uRivalPos) {
+        (this.membraneMat.uniforms.uRivalPos.value as THREE.Vector4).set(rs.x, rs.y, 0.18, 1.0);
+      }
+
+      // Render glowing electric royal-violet 3D calligraphy ribbon along rs.trail
+      if (this.rivalTrailMesh && this.rivalTrailMat && this.rivalTrailPositions && rs.trail.length >= 2) {
+        this.rivalTrailMesh.visible = true;
+        const pts = rs.trail;
+        const lastIdx = pts.length - 1;
+        const arr = this.rivalTrailPositions;
+        for (let k = 0; k <= MAX_RIVAL_TRAIL_SEGS; k++) {
+          const frac = (k / MAX_RIVAL_TRAIL_SEGS) * lastIdx;
+          const i0 = Math.min(lastIdx, Math.floor(frac));
+          const i1 = Math.min(lastIdx, i0 + 1);
+          const f = frac - i0;
+          const ax = pts[i0].x + (pts[i1].x - pts[i0].x) * f;
+          const ay = pts[i0].y + (pts[i1].y - pts[i0].y) * f;
+          const pPrev = pts[Math.max(0, i0 - 1)];
+          const pNext = pts[Math.min(lastIdx, i1 + 1)];
+          const dx = (pNext.x - pPrev.x) * ARENA_RADIUS;
+          const dz = -(pNext.y - pPrev.y) * ARENA_RADIUS;
+          const len = Math.max(0.001, Math.hypot(dx, dz));
+          const px = -dz / len;
+          const pz = dx / len;
+          const wx = ax * ARENA_RADIUS;
+          const wz = -ay * ARENA_RADIUS;
+          const hw = 0.088 * (0.38 + 0.62 * (k / MAX_RIVAL_TRAIL_SEGS));
+          const o = k * 6;
+          arr[o] = wx - px * hw;
+          arr[o + 1] = 0.11;
+          arr[o + 2] = wz - pz * hw;
+          arr[o + 3] = wx + px * hw;
+          arr[o + 4] = 0.11;
+          arr[o + 5] = wz + pz * hw;
+        }
+        (this.rivalTrailMesh.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+        this.rivalTrailMat.uniforms.uTime.value = data.time;
+        this.rivalTrailMat.uniforms.uOpacity.value = 0.94;
+      } else if (this.rivalTrailMesh) {
+        this.rivalTrailMesh.visible = false;
+      }
+    } else {
+      this.rivalNibGroup.visible = false;
+      if (this.rivalHaloMesh) this.rivalHaloMesh.visible = false;
+      if (this.rivalTrailMesh) this.rivalTrailMesh.visible = false;
+      if (this.membraneMat.uniforms.uRivalPos) {
+        (this.membraneMat.uniforms.uRivalPos.value as THREE.Vector4).set(0, 0, 0, 0);
+      }
+    }
+
+    // 4. Boss 5 Phase 3 Relativistic Event-Horizon Swirl (#149) + Outer Obsidian Bezel Fracture/Levitation!
+    const effBossPhase = typeof data.bossPhase === 'number' ? data.bossPhase : (data.boss ? data.boss.phaseIndex : 0);
+    const isBoss5Phase3 =
+      !data.isTitleMode &&
+      data.boss !== null &&
+      this.activeActIndex === 5 &&
+      effBossPhase >= 2;
+    const targetVortex = isBoss5Phase3 ? 1.0 : 0.0;
+    this.smoothVortexSpin += (targetVortex - this.smoothVortexSpin) * Math.min(1, dt * 3.5);
+    this.gpuFluid.setVortexSpin(
+      this.smoothVortexSpin,
+      data.boss ? data.boss.x : 0,
+      data.boss ? data.boss.y : 0
+    );
+    if (this.membraneMat.uniforms.uVortexSpin) {
+      this.membraneMat.uniforms.uVortexSpin.value = this.smoothVortexSpin;
+    }
+    if (this.floorMat.uniforms.uVortexSpin) {
+      this.floorMat.uniforms.uVortexSpin.value = this.smoothVortexSpin;
+    }
+    if (this.activeChamberMesh) {
+      this.activeChamberMesh.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+        const nm = child.name.toLowerCase();
+        if (nm.includes('obsidian_armor') || nm.includes('brass')) {
+          if (this.smoothVortexSpin > 0.01) {
+            const lift = this.smoothVortexSpin * (0.042 + 0.016 * Math.sin(data.time * 3.2));
+            const expand = 1.0 + this.smoothVortexSpin * 0.032;
+            child.position.y = lift;
+            child.scale.set(expand, 1.0, expand);
+          } else if (child.position.y !== 0 || child.scale.x !== 1) {
+            child.position.y = 0;
+            child.scale.set(1, 1, 1);
+          }
+        }
+      });
+    }
+
+    // 5. Act 3 Borealis Sliding Translucent Crystal Prism Gates (gateAngle)
+    if (this.activeActIndex === 3 && !data.isTitleMode && typeof data.gateAngle === 'number') {
+      this.act3GateGroup.visible = true;
+      this.act3GateGroup.rotation.y = data.gateAngle;
+      if (this.act3GateMat) {
+        this.act3GateMat.uniforms.uTime.value = data.time;
+        this.act3GateMat.uniforms.uFlare.value = 0.35 + this.smoothBeatPulse * 0.45;
+      }
+    } else {
+      this.act3GateGroup.visible = false;
+    }
+
+    // 6. Airborne Bubble-to-Bubble Prismatic Chain Arcs (CHAIN CAGE xN!)
+    const chainArcs = data.bubbleChainArcs ?? [];
+    for (let i = 0; i < MAX_BUBBLE_CHAINS; i++) {
+      const slot = this.bubbleChainRibbons[i];
+      const arc = chainArcs[i];
+      if (!arc || arc.life <= 0.01 || data.isTitleMode) {
+        slot.mesh.visible = false;
+        continue;
+      }
+      slot.mesh.visible = true;
+      const alpha = THREE.MathUtils.clamp(arc.life * 2.4, 0, 1);
+      slot.mat.opacity = alpha;
+      slot.mat.color.setHSL((data.time * 0.8 + i * 0.19) % 1.0, 0.92, 0.72);
+
+      const x1 = arc.x1 * ARENA_RADIUS;
+      const y1 = Math.max(0.28, arc.z1 + 0.34);
+      const z1 = -arc.y1 * ARENA_RADIUS;
+      const x2 = arc.x2 * ARENA_RADIUS;
+      const y2 = Math.max(0.28, arc.z2 + 0.34);
+      const z2 = -arc.y2 * ARENA_RADIUS;
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const dz = z2 - z1;
+      const hLen = Math.max(0.01, Math.hypot(dx, dz));
+      const px = -dz / hLen;
+      const pz = dx / hLen;
+
+      const segs = 12;
+      const arr = slot.positions;
+      for (let k = 0; k <= segs; k++) {
+        const t = k / segs;
+        const env = Math.sin(t * Math.PI);
+        const jag = (Math.sin(k * 11.3 + data.time * 68.0 + i * 2.7) * 0.65 + Math.cos(k * 19.1 - data.time * 82.0) * 0.35) * 0.14 * env;
+        const cx = x1 + dx * t + px * jag;
+        const cy = y1 + dy * t + env * 0.24 + Math.abs(jag) * 0.35;
+        const cz = z1 + dz * t + pz * jag;
+        const hw = (0.044 + 0.025 * env) * alpha;
+        const o = k * 6;
+        arr[o] = cx - px * hw;
+        arr[o + 1] = cy;
+        arr[o + 2] = cz - pz * hw;
+        arr[o + 3] = cx + px * hw;
+        arr[o + 4] = cy;
+        arr[o + 5] = cz + pz * hw;
+      }
+      (slot.mesh.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+    }
+
+    // 7. Boss 1 Broodmother Sculpted Translucent Amber-Gold Crystalline Egg Pods (BROOD CRUSH!)
+    const eggs = data.broodEggs ?? [];
+    this.tmpActiveIds.clear();
+    for (let i = 0; i < MAX_BROOD_EGGS; i++) {
+      const slot = this.broodEggSlots[i];
+      const eg = eggs[i];
+      if (!eg || data.isTitleMode) {
+        slot.root.visible = false;
+        continue;
+      }
+      this.tmpActiveIds.add(eg.id);
+      const wx = eg.x * ARENA_RADIUS;
+      const wz = -eg.y * ARENA_RADIUS;
+      const sy = this.sampleSurfaceHeight(eg.x, eg.y, data);
+      slot.root.visible = true;
+      slot.root.position.set(wx, sy + 0.02, wz);
+      slot.root.rotation.y = data.time * (0.9 + eg.progress * 1.4) + eg.id;
+      const scale = 0.92 + eg.progress * 0.34;
+      slot.root.scale.setScalar(scale);
+      slot.mat.uniforms.uTime.value = data.time;
+      slot.mat.uniforms.uProgress.value = THREE.MathUtils.clamp(eg.progress, 0, 1);
+      this.gpuFluid.injectBroodEggDimple(eg.x, eg.y, eg.progress);
+      this.prevBroodEggMap.set(eg.id, { ax: eg.x, ay: eg.y, wx, wy: sy + 0.22, wz, progress: eg.progress });
+    }
+    for (const [id, info] of this.prevBroodEggMap.entries()) {
+      if (!this.tmpActiveIds.has(id)) {
+        if (!data.isTitleMode && info.progress < 0.96) {
+          this.shatterSystem.spawnShatter(info.wx, info.wy, info.wz, '#ffb838', 26, 1.25, true);
+          this.gpuFluid.injectBroodCrush(info.ax, info.ay);
+          this.triggerCameraPunch(0.45);
+        }
+        this.prevBroodEggMap.delete(id);
+      }
+    }
+
+    // 8. Boss 3 Glassblower's Lung 3D Lifted Molten-Gold -> Icy-Cyan Thermal Glass Shock Ring (THERMAL QUENCH!)
+    const tr = data.thermalRing;
+    if (this.thermalRingMesh && this.thermalRingMat) {
+      if (tr && tr.intensity > 0.01 && !data.isTitleMode) {
+        this.thermalRingMesh.visible = true;
+        const rWorld = Math.max(0.24, tr.radius * ARENA_RADIUS);
+        const tSy = data.boss ? this.sampleSurfaceHeight(data.boss.x, data.boss.y, data) : 0;
+        this.thermalRingMesh.position.set(bx, tSy + 0.14 + tr.intensity * 0.12, bz);
+        this.thermalRingMesh.scale.set(rWorld, 1.0 + tr.intensity * 0.55, rWorld);
+        this.thermalRingMat.uniforms.uTime.value = data.time;
+        this.thermalRingMat.uniforms.uIntensity.value = THREE.MathUtils.clamp(tr.intensity, 0, 1.2);
+        this.thermalRingMat.uniforms.uInhaling.value = tr.inhaling ? 1.0 : 0.0;
+        // Sympathetic deep basin illumination + thinFilm/caustics uThermalRing + GPU fluid wave (#186)
+        if (!tr.inhaling) {
+          this.underLight.color.set('#ff9238');
+          this.underLight.intensity = 1.45;
+        }
+        if (this.membraneMat.uniforms.uThermalRing) {
+          (this.membraneMat.uniforms.uThermalRing.value as THREE.Vector4).set(
+            tr.radius,
+            tr.intensity,
+            tr.inhaling ? 1.0 : 0.0,
+            0
+          );
+        }
+        if (this.floorMat.uniforms.uThermalRing) {
+          (this.floorMat.uniforms.uThermalRing.value as THREE.Vector4).set(
+            tr.radius,
+            tr.intensity,
+            tr.inhaling ? 1.0 : 0.0,
+            0
+          );
+        }
+        this.gpuFluid.injectThermalPulse(tr.radius, tr.inhaling, tr.intensity);
+      } else {
+        this.thermalRingMesh.visible = false;
+        if (this.membraneMat.uniforms.uThermalRing) {
+          (this.membraneMat.uniforms.uThermalRing.value as THREE.Vector4).set(0, 0, 0, 0);
+        }
+        if (this.floorMat.uniforms.uThermalRing) {
+          (this.floorMat.uniforms.uThermalRing.value as THREE.Vector4).set(0, 0, 0, 0);
+        }
+      }
+    }
   }
 
   private updateDews(data: RenderFrameData): void {
@@ -4001,7 +5819,7 @@ export class NewtonRenderer implements IRendererEngine {
     for (let i = 0; i < this.pulseMeshes.length; i++) {
       const slot = this.pulseMeshes[i];
       const p = pulses[i];
-      if (!p || p.life <= 0) {
+      if (!p || p.life <= 0 || (this.prevIsTitleMode && Math.hypot(p.x, p.y) > 0.95)) {
         slot.mesh.visible = false;
         continue;
       }
@@ -4180,6 +5998,61 @@ export class NewtonRenderer implements IRendererEngine {
     this.floorMat.dispose();
     this.deepShadowMat.dispose();
     this.contactShadowMat.dispose();
+    for (const s of this.silkFilamentRibbons) {
+      s.mesh.geometry.dispose();
+      s.mat.dispose();
+    }
+    this.silkFilamentRibbons = [];
+    if (this.solarBeamSlots.length > 0) {
+      this.solarBeamSlots[0].group.traverse((c) => {
+        if (c instanceof THREE.Mesh) c.geometry.dispose();
+      });
+      for (const s of this.solarBeamSlots) s.mat.dispose();
+      this.solarBeamSlots = [];
+    }
+    if (this.rivalHaloMat) this.rivalHaloMat.dispose();
+    if (this.broodEggGeom) this.broodEggGeom.dispose();
+    for (const eg of this.broodEggSlots) eg.mat.dispose();
+    this.broodEggSlots = [];
+    if (this.thermalRingMesh) this.thermalRingMesh.geometry.dispose();
+    if (this.thermalRingMat) this.thermalRingMat.dispose();
+    this.rivalNibGroup.traverse((c) => {
+      if (c instanceof THREE.Mesh) {
+        c.geometry.dispose();
+        if (c.material instanceof THREE.Material) c.material.dispose();
+      }
+    });
+    if (this.rivalTrailMesh) this.rivalTrailMesh.geometry.dispose();
+    if (this.rivalTrailMat) this.rivalTrailMat.dispose();
+    this.act3GateGroup.traverse((c) => {
+      if (c instanceof THREE.Mesh) c.geometry.dispose();
+    });
+    if (this.act3GateMat) this.act3GateMat.dispose();
+    for (const bc of this.bubbleChainRibbons) {
+      bc.mesh.geometry.dispose();
+      bc.mat.dispose();
+    }
+    this.bubbleChainRibbons = [];
+    if (this.splitMiniAstrolabeLeft) {
+      this.splitMiniAstrolabeLeft.geometry.dispose();
+      this.splitMiniAstrolabeLeft = null;
+      this.splitMiniAstrolabeRight = null;
+    }
+    if (this.bubbleGeom) this.bubbleGeom.dispose();
+    for (const slot of this.bubbleSlots) slot.mat.dispose();
+    this.bubbleSlots = [];
+    if (this.lassoRibbonMesh) this.lassoRibbonMesh.geometry.dispose();
+    if (this.lassoRibbonMat) this.lassoRibbonMat.dispose();
+    if (this.relicModel) {
+      this.relicPivot.remove(this.relicModel);
+      this.disposeObject(this.relicModel);
+      this.relicModel = null;
+    }
+    if (this.relicPedestalRing) {
+      this.relicPedestalRing.geometry.dispose();
+      (this.relicPedestalRing.material as THREE.Material).dispose();
+    }
+    if (this.relicHaloMat) this.relicHaloMat.dispose();
     if (this.bossArmorNodes.length > 0) {
       this.bossArmorNodes[0].geometry.dispose();
       this.bossArmorNodes = [];

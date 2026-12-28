@@ -6,12 +6,14 @@ import {
   APERTURE_PLAY_RING_SVG,
   CREST_SVG_NEWTON_BLACK,
   GESTURE_SVG_DRAG,
+  GESTURE_SVG_LOOP,
   GESTURE_SVG_PEARL,
   GESTURE_SVG_STITCH,
   ICON_CHECK,
   ICON_PLAY_CHEVRON,
   ICON_PRISM_ESSENCE,
   MICRO_SVG_DRAG,
+  MICRO_SVG_LOOP,
   MICRO_SVG_POP,
   MICRO_SVG_SLASH,
   MICRO_SVG_TAP,
@@ -28,6 +30,22 @@ const ICON_SETTINGS = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="1
 const ICON_GUIDE = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M9.4 9.3a2.8 2.8 0 0 1 5.2 1.3c0 1.9-2.6 2.4-2.6 4.2"/><circle cx="12" cy="17.8" r="0.8" fill="currentColor"/></svg>`;
 const ICON_UPDATE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.4 6.3"/><path d="M3 12a9 9 0 0 1 15.4-6.3"/><polyline points="17 2 19 6 15 6"/><polyline points="7 22 5 18 9 18"/></svg>`;
 const ICON_PAUSE = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1.2"/><rect x="14" y="4" width="4" height="16" rx="1.2"/></svg>`;
+const ICON_CAMERA_SNAP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h2.1l1.2-2h4.4l1.2 2h2.1A2.5 2.5 0 0 1 20 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5z"/><circle cx="12" cy="13" r="3.4"/><circle cx="17.2" cy="9.2" r="0.7" fill="currentColor" stroke="none"/></svg>`;
+const ICON_MINI_STAR = `<svg class="hud-mini-star-svg" viewBox="0 0 16 16" aria-hidden="true"><polygon points="8,1.3 9.9,5.5 14.5,6.1 11.1,9.2 12,13.8 8,11.5 4,13.8 4.9,9.2 1.5,6.1 6.1,5.5"/></svg>`;
+
+type ExtendedController = GameController & {
+  startZen?: (actIndex?: number) => void;
+  setZenAct?: (actIndex: number) => void;
+  clearZen?: () => void;
+  setZenAmbient?: (enabled: boolean) => void;
+  isZenAmbient?: () => boolean;
+  snapPostcard?: () => void;
+  openRelics?: (bossIdx?: number) => void;
+  setRelicPreview?: (bossIdx: number | null) => void;
+  orbitRelic?: (dx: number, dy: number) => void;
+  setGyroEnabled?: (enabled: boolean) => void;
+  isGyroEnabled?: () => boolean;
+};
 
 type ExtendedHudSnapshot = HudSnapshot & {
   actIndex?: number;
@@ -47,7 +65,68 @@ type ExtendedHudSnapshot = HudSnapshot & {
   dailyTwistLabel?: string;
   dailyBestScore?: number;
   dailyNewBest?: boolean;
+  isZenMode?: boolean;
+  zenAmbient?: boolean;
+  relicPreviewBoss?: number | null;
+  gyroEnabled?: boolean;
+  enemiesAlive?: number;
+  bubbles?: unknown[];
+  liveStars?: number;
+  nextStarScore?: number;
+  newlyUnlockedRelicBoss?: number | null;
 };
+
+interface BossRelicMeta {
+  index: number;
+  bossId: keyof typeof BOSSES;
+  chamberId: ChamberId;
+  shortLabel: string;
+  actRoman: string;
+  lore: string;
+}
+
+const BOSS_RELICS: BossRelicMeta[] = [
+  {
+    index: 0,
+    bossId: 'boss_broodmother',
+    chamberId: 'c1_5',
+    shortLabel: 'Brood',
+    actRoman: 'I',
+    lore: 'Forged from spun Venetian mercury and crimson cabochon glass. Its silk needles drink thin film until only silence remains.',
+  },
+  {
+    index: 1,
+    bossId: 'boss_helios',
+    chamberId: 'c2_5',
+    shortLabel: 'Helios',
+    actRoman: 'II',
+    lore: 'An orbiting brass astrolabe tuned to monsoon lightning. Each lens ring bends stormlight into twin caustic blades.',
+  },
+  {
+    index: 2,
+    bossId: 'boss_lung',
+    chamberId: 'c3_5',
+    shortLabel: 'Lung',
+    actRoman: 'III',
+    lore: 'A dual-chamber kiln turbine rescued from the arctic glassworks. One breath freezes the meniscus, the next boils it dry.',
+  },
+  {
+    index: 3,
+    bossId: 'boss_sovereign',
+    chamberId: 'c4_5',
+    shortLabel: 'Rival',
+    actRoman: 'IV',
+    lore: 'Twin mirror-obsidian blades balanced on a hyperbolic saddle. It copies every stylus curve and dares you to out-carve it.',
+  },
+  {
+    index: 4,
+    bossId: 'boss_absolute_zero',
+    chamberId: 'c5_5',
+    shortLabel: 'Zero',
+    actRoman: 'V',
+    lore: 'The final limit of destructive interference at zero nanometers. A velvet void ringed by relativistic white-gold fire.',
+  },
+];
 
 interface OnboardingStepSpec {
   badge: string;
@@ -220,7 +299,21 @@ const TIER_SHORT_LABELS: Record<'auto' | QualityTier, string> = {
   low: 'LOW',
 };
 
-const PRIORITY_CALLOUT_RE = /PHASE|BREAK|OVERDRIVE|PRISM ZONE|ZONE|SYNERGY|OVERLOAD|HARMONY|GRAVITY WELL|AEGIS ALCHEMY|CLUTCH|BRINK|COUNTER-SLICE|SUTURE|SCORCH|THUNDER|CRYO|SHATTER|SYMPHONIC|CRESCENDO|TRANSCEND|SOVEREIGN|32×|×32|SHIELD|SAVED|SURGE/i;
+const PRIORITY_CALLOUT_RE = /PHASE|BREAK|OVERDRIVE|PRISM ZONE|ZONE|CHAIN CAGE|PRISM CAGE|AIR SUTURE|CAGE|SILK SEVERED|MIMIC SPRUNG|SOLAR DEFLECT|DUEL PARRY|ECLIPSE FRACTURE|BROOD CRUSH|THERMAL QUENCH|SYNERGY|OVERLOAD|HARMONY|GRAVITY WELL|AEGIS ALCHEMY|CLUTCH|BRINK|COUNTER-SLICE|SUTURE|SCORCH|THUNDER|CRYO|SHATTER|SYMPHONIC|CRESCENDO|TRANSCEND|SOVEREIGN|32×|×32|SHIELD|SAVED|SURGE/i;
+
+function getCalloutBannerTone(text: string): string {
+  if (/ECLIPSE FRACTURE/i.test(text)) return 'eclipse';
+  if (/DUEL PARRY/i.test(text)) return 'duel';
+  if (/SOLAR DEFLECT|SCORCH/i.test(text)) return 'solar';
+  if (/BROOD CRUSH/i.test(text)) return 'brood';
+  if (/THERMAL QUENCH/i.test(text)) return 'thermal';
+  if (/MIMIC SPRUNG/i.test(text)) return 'mimic';
+  if (/SILK SEVERED/i.test(text)) return 'silk';
+  if (/CHAIN CAGE|PRISM CAGE|AIR SUTURE|CAGE/i.test(text)) return 'prism';
+  return 'default';
+}
+
+const LASSO_HINT_STORAGE_KEY = 'newton-black:lasso-hint-seen';
 
 function formatClock(sec: number): string {
   const s = Math.max(0, Math.ceil(sec));
@@ -245,13 +338,23 @@ export class UIManager {
   private calloutPool: HTMLDivElement[] = [];
 
   private renderedPhase: GamePhase | null = null;
+  private renderedZenMode = false;
   private lastEntryVeilKey = '';
   private lastBossPhaseKey = '';
+  private bossPhaseBannerUntil = 0;
   private selectedAtlasAct: ActId = 'act_1_copper';
+  private atelierTab: 'themes' | 'relics' = 'themes';
+  private selectedRelicIndex = 0;
+  private relicSpun = false;
+  private zenTouched = false;
+  private zenAmbient = true;
+  private lassoHintDismissed = false;
+  private lassoHintStartedAt = 0;
   private updateStatusText = '';
   private checkingUpdates = false;
   private titleTouched = false;
   private titleTouchCleanup: (() => void) | null = null;
+  private relicDragCleanup: (() => void) | null = null;
   private unsubscribe: (() => void) | null = null;
 
   // Cached live HUD DOM references for smooth 60fps in-place updates
@@ -264,6 +367,7 @@ export class UIManager {
     chamberLabel: HTMLElement | null;
     scoreValue: HTMLElement | null;
     chainBadge: HTMLElement | null;
+    liveStars: HTMLElement | null;
     reagentStrip: HTMLElement | null;
     timerReadout: HTMLElement | null;
     resonanceFill: HTMLElement | null;
@@ -280,6 +384,7 @@ export class UIManager {
     onboardingTitle: HTMLElement | null;
     onboardingHint: HTMLElement | null;
     onboardingProgress: HTMLElement | null;
+    lassoWhisper: HTMLElement | null;
     pearlRow: HTMLElement | null;
     pearlCue: HTMLElement | null;
     muteBtn: HTMLElement | null;
@@ -292,6 +397,7 @@ export class UIManager {
     chamberLabel: null,
     scoreValue: null,
     chainBadge: null,
+    liveStars: null,
     reagentStrip: null,
     timerReadout: null,
     resonanceFill: null,
@@ -308,6 +414,7 @@ export class UIManager {
     onboardingTitle: null,
     onboardingHint: null,
     onboardingProgress: null,
+    lassoWhisper: null,
     pearlRow: null,
     pearlCue: null,
     muteBtn: null,
@@ -316,6 +423,11 @@ export class UIManager {
   constructor(root: HTMLElement, controller: GameController) {
     this.root = root;
     this.controller = controller;
+    try {
+      this.lassoHintDismissed = window.localStorage.getItem(LASSO_HINT_STORAGE_KEY) === '1';
+    } catch {
+      this.lassoHintDismissed = false;
+    }
     this.root.innerHTML = '';
 
     this.screenContainer = document.createElement('div');
@@ -341,7 +453,8 @@ export class UIManager {
 
   sync(): void {
     const hud = this.controller.getHud() as ExtendedHudSnapshot;
-    if (hud.phase === 'playing' && this.renderedPhase === 'playing') {
+    const isZen = Boolean(hud.isZenMode);
+    if (hud.phase === 'playing' && this.renderedPhase === 'playing' && isZen === this.renderedZenMode) {
       this.updateLiveHud(hud);
       return;
     }
@@ -350,20 +463,30 @@ export class UIManager {
       this.titleTouchCleanup();
       this.titleTouchCleanup = null;
     }
+    if (this.relicDragCleanup) {
+      this.relicDragCleanup();
+      this.relicDragCleanup = null;
+    }
 
     if (hud.phase === 'title' || hud.phase === 'victory' || hud.phase === 'defeat' || hud.phase === 'reagent_draft') {
       this.lastEntryVeilKey = '';
       this.lastBossPhaseKey = '';
+      this.bossPhaseBannerUntil = 0;
     }
 
     this.renderedPhase = hud.phase;
+    this.renderedZenMode = isZen;
     switch (hud.phase) {
       case 'title':
         this.renderTitleScreen(hud);
         break;
       case 'playing':
-        this.renderPlayingHud(hud);
-        this.updateLiveHud(hud);
+        if (isZen) {
+          this.renderZenHud(hud);
+        } else {
+          this.renderPlayingHud(hud);
+          this.updateLiveHud(hud);
+        }
         break;
       case 'atlas':
         this.renderAtlas(hud);
@@ -375,7 +498,7 @@ export class UIManager {
         this.renderCodex();
         break;
       case 'atelier':
-        this.renderAtelier();
+        this.renderAtelier(hud);
         break;
       case 'settings':
         this.renderSettings(hud);
@@ -405,6 +528,18 @@ export class UIManager {
     const renderer = this.controller.getRenderer();
     const placed: Array<{ x: number; y: number }> = [];
     const maxY = window.innerHeight - 94;
+    const nowMs = performance.now();
+    const cinemaActive = nowMs < this.bossPhaseBannerUntil;
+    let cinemaClearY = 92;
+    if (cinemaActive && this.hudRefs.bossPhaseSlot) {
+      const cinemaEl = this.hudRefs.bossPhaseSlot.querySelector('.boss-phase-cinema-banner') as HTMLElement | null;
+      if (cinemaEl) {
+        const rect = cinemaEl.getBoundingClientRect();
+        if (rect.height > 0) {
+          cinemaClearY = Math.min(maxY - 24, Math.round(rect.bottom + 34));
+        }
+      }
+    }
 
     for (let i = 0; i < this.calloutPool.length; i++) {
       const el = this.calloutPool[i];
@@ -413,13 +548,30 @@ export class UIManager {
         if (el.style.display !== 'none') el.style.display = 'none';
         continue;
       }
+      // Suppress redundant "PHASE II/III BREAK!" callout while the Boss Phase Cinema Banner is onscreen
+      if (cinemaActive && /^PHASE\s+(II|III|2|3)\b/i.test(item.text)) {
+        if (el.style.display !== 'none') el.style.display = 'none';
+        continue;
+      }
       const screen = renderer.arenaToScreen(item.x, item.y);
       const isBanner = PRIORITY_CALLOUT_RE.test(item.text);
-      const fadeRatio = isBanner ? 0.24 : 0.42;
+      const fadeRatio = isBanner ? 0.14 : 0.42;
       const alpha = Math.min(1, item.life / Math.max(0.18, item.maxLife * fadeRatio));
       const scale = Math.min(1.1, item.scale);
 
       el.className = isBanner ? 'world-callout world-callout-banner' : 'world-callout';
+      if (isBanner) {
+        if (this.hudRefs.veilSlot && this.hudRefs.veilSlot.childElementCount > 0) {
+          this.hudRefs.veilSlot.innerHTML = '';
+        }
+        const tone = getCalloutBannerTone(item.text);
+        el.dataset.tone = tone;
+        if (tone === 'prism' && !this.lassoHintDismissed) {
+          this.markLassoHintSeen();
+        }
+      } else if (el.dataset.tone) {
+        delete el.dataset.tone;
+      }
       el.style.display = 'block';
       if (el.textContent !== item.text) {
         el.textContent = item.text;
@@ -430,7 +582,8 @@ export class UIManager {
       const clampedX = isBanner
         ? window.innerWidth * 0.5
         : Math.max(measuredHalfW, Math.min(window.innerWidth - measuredHalfW, screen.x));
-      let clampedY = Math.max(92, Math.min(maxY, screen.y));
+      const minY = isBanner && cinemaActive ? cinemaClearY : 92;
+      let clampedY = Math.max(minY, Math.min(maxY, screen.y));
 
       const minGapY = isBanner ? 50 : 40;
       for (let tries = 0; tries < 6; tries++) {
@@ -438,14 +591,28 @@ export class UIManager {
         if (!collides) break;
         const dir = tries % 2 === 0 ? -1 : 1;
         const step = Math.floor(tries / 2) + 1;
-        clampedY = Math.max(92, Math.min(maxY, clampedY + dir * step * minGapY));
+        clampedY = Math.max(minY, Math.min(maxY, clampedY + dir * step * minGapY));
       }
       placed.push({ x: clampedX, y: clampedY });
 
       el.style.color = isBanner ? '#fffaf0' : item.color;
-      el.style.borderColor = isBanner ? item.color : '';
+      el.style.borderColor = isBanner && el.dataset.tone === 'default' ? item.color : '';
       el.style.opacity = alpha.toFixed(2);
       el.style.transform = `translate3d(${Math.round(clampedX)}px, ${Math.round(clampedY)}px, 0) translate(-50%, -50%) scale(${scale.toFixed(2)})`;
+    }
+  }
+
+  private markLassoHintSeen(): void {
+    this.lassoHintDismissed = true;
+    this.lassoHintStartedAt = 0;
+    if (this.hudRefs.lassoWhisper) {
+      this.hudRefs.lassoWhisper.style.display = 'none';
+      this.hudRefs.lassoWhisper.classList.remove('fading');
+    }
+    try {
+      window.localStorage.setItem(LASSO_HINT_STORAGE_KEY, '1');
+    } catch {
+      // ignore private storage restrictions
     }
   }
 
@@ -517,7 +684,9 @@ export class UIManager {
             <span class="editorial-nav-dot" aria-hidden="true">·</span>
             <button class="editorial-nav-link" data-action="daily">DAILY</button>
             <span class="editorial-nav-dot" aria-hidden="true">·</span>
-            <button class="editorial-nav-link" data-action="atelier">THEMES</button>
+            <button class="editorial-nav-link" data-action="zen">ZEN</button>
+            <span class="editorial-nav-dot" aria-hidden="true">·</span>
+            <button class="editorial-nav-link" data-action="atelier">ATELIER</button>
           </nav>
 
           <div class="update-whisper" data-role="update-whisper">${escapeHtml(this.updateStatusText)}</div>
@@ -541,7 +710,15 @@ export class UIManager {
     this.bindAction('atlas', () => this.controller.openAtlas());
     this.bindAction('endless', () => this.controller.startEndless());
     this.bindAction('daily', () => this.controller.startDaily());
-    this.bindAction('atelier', () => this.controller.openAtelier());
+    this.bindAction('zen', () => {
+      const extCtrl = this.controller as ExtendedController;
+      if (extCtrl.startZen) extCtrl.startZen(1);
+      else this.controller.continueCampaign();
+    });
+    this.bindAction('atelier', () => {
+      this.atelierTab = 'themes';
+      this.controller.openAtelier();
+    });
     this.bindAction('codex', () => this.controller.openCodex());
     this.bindAction('settings', () => this.controller.openSettings());
     this.bindAction('toggle-mute', () => {
@@ -619,6 +796,7 @@ export class UIManager {
                 <div class="hud-score-value tabular-num" data-ref="scoreValue">0</div>
                 <div class="hud-chain-badge tabular-num" data-ref="chainBadge" style="display:none"></div>
               </div>
+              <div class="hud-live-stars" data-ref="liveStars" style="display:none" aria-label="Live Chamber Mastery Stars"></div>
             </div>
 
             <div class="hud-center-cluster">
@@ -676,6 +854,10 @@ export class UIManager {
         </div>
 
         <div class="hud-bottom">
+          <div class="hud-lasso-whisper" data-ref="lassoWhisper" style="display:none" aria-hidden="true">
+            <span class="hud-lasso-icon">${MICRO_SVG_LOOP}</span>
+            <span class="hud-lasso-text">DRAW A LOOP TO CAGE IN A 3D BUBBLE</span>
+          </div>
           <div class="hud-pearl-dock">
             <div class="pearl-tray">
               <div class="pearl-orbs-row" data-ref="pearlRow"></div>
@@ -696,6 +878,7 @@ export class UIManager {
       chamberLabel: q('chamberLabel'),
       scoreValue: q('scoreValue'),
       chainBadge: q('chainBadge'),
+      liveStars: q('liveStars'),
       reagentStrip: q('reagentStrip'),
       timerReadout: this.screenContainer.querySelector('[data-role="timerText"]') as HTMLElement | null,
       resonanceFill: q('resonanceFill'),
@@ -712,6 +895,7 @@ export class UIManager {
       onboardingTitle: q('onboardingTitle'),
       onboardingHint: q('onboardingHint'),
       onboardingProgress: q('onboardingProgress'),
+      lassoWhisper: q('lassoWhisper'),
       pearlRow: q('pearlRow'),
       pearlCue: q('pearlCue'),
       muteBtn: q('muteBtn'),
@@ -728,7 +912,127 @@ export class UIManager {
     });
   }
 
+  // ---------- 2B. ZEN OPTICAL SANDBOX FLOATING BAR ----------
+
+  private renderZenHud(hud: ExtendedHudSnapshot): void {
+    const activeActNum = hud.actIndex ?? hud.act.number;
+    const world = getWorldThemeForHud(hud);
+    const extCtrl = this.controller as ExtendedController;
+    const ctrlAmbient = hud.zenAmbient ?? extCtrl.isZenAmbient?.();
+    if (typeof ctrlAmbient === 'boolean') {
+      this.zenAmbient = ctrlAmbient;
+    }
+
+    const worldButtonsHtml = ACTS.map((a) => {
+      const w = ACT_WORLD_THEMES[a.id];
+      const isSelected = a.number === activeActNum;
+      return `
+        <button
+          class="zen-world-btn ${isSelected ? 'active' : ''}"
+          style="--act-accent:${w.accent};--world-grad:${w.swatchGradient}"
+          data-zen-act="${a.number}"
+          aria-label="World ${w.roman}: ${w.worldName}"
+        >
+          <span class="zen-world-swatch" aria-hidden="true"></span>
+          <span>${w.roman}</span>
+        </button>
+      `;
+    }).join('');
+
+    this.screenContainer.innerHTML = `
+      <div class="zen-stage" data-act="${activeActNum}">
+        <div class="zen-topbar">
+          <div class="zen-title-cluster">
+            <span class="zen-kicker">ZEN SANDBOX</span>
+            <span class="zen-world-name">${escapeHtml(world.worldName)}</span>
+          </div>
+          <div class="utility-row">
+            <button class="glyph-btn" data-action="zen-snap" title="Save 3D Postcard" aria-label="Save 3D Postcard">${ICON_CAMERA_SNAP}</button>
+            <button class="glyph-btn" data-action="zen-mute" data-ref="muteBtn" aria-label="Toggle Mute">
+              ${hud.soundMuted ? ICON_SOUND_OFF : ICON_SOUND_ON}
+            </button>
+            <button class="pill-btn pill-secondary pill-compact" data-action="zen-exit">EXIT</button>
+          </div>
+        </div>
+
+        <div class="zen-bottom-dock">
+          <div class="zen-whisper ${this.zenTouched ? 'touched' : ''}" data-role="zen-whisper">
+            LOOP TO BLOW · TAP TO POP · SWIRL FOR HARP
+          </div>
+          <div class="zen-control-bar">
+            <div class="zen-world-strip" role="tablist" aria-label="Zen Worlds">${worldButtonsHtml}</div>
+            <div class="zen-control-actions">
+              <button
+                class="pill-btn pill-secondary zen-chimes-btn ${this.zenAmbient ? 'active' : ''}"
+                data-action="zen-ambient"
+                data-role="zen-ambient"
+                aria-pressed="${this.zenAmbient ? 'true' : 'false'}"
+                aria-label="Toggle Ambient Glass Harp Chimes"
+              >
+                <span class="zen-chimes-dot" aria-hidden="true"></span>
+                <span>CHIMES</span>
+              </button>
+              <button class="pill-btn pill-secondary zen-clear-btn" data-action="zen-clear">CLEAR</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.hudRefs.muteBtn = this.screenContainer.querySelector('[data-ref="muteBtn"]') as HTMLElement | null;
+
+    const webglMount = document.getElementById('webgl-mount');
+    if (webglMount) {
+      const onZenTouch = () => {
+        this.zenTouched = true;
+        const w = this.screenContainer.querySelector('[data-role="zen-whisper"]');
+        if (w) w.classList.add('touched');
+      };
+      webglMount.addEventListener('pointerdown', onZenTouch, { passive: true });
+      this.titleTouchCleanup = () => webglMount.removeEventListener('pointerdown', onZenTouch);
+    }
+
+    this.screenContainer.querySelectorAll<HTMLElement>('[data-zen-act]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const n = Number(btn.dataset.zenAct);
+        if (n >= 1 && n <= 5) {
+          extCtrl.setZenAct?.(n);
+          this.renderZenHud(this.controller.getHud() as ExtendedHudSnapshot);
+        }
+      });
+    });
+
+    this.bindAction('zen-ambient', () => {
+      this.zenAmbient = !this.zenAmbient;
+      extCtrl.setZenAmbient?.(this.zenAmbient);
+      const btn = this.screenContainer.querySelector('[data-role="zen-ambient"]') as HTMLElement | null;
+      if (btn) {
+        btn.classList.toggle('active', this.zenAmbient);
+        btn.setAttribute('aria-pressed', this.zenAmbient ? 'true' : 'false');
+      }
+    });
+    this.bindAction('zen-snap', () => this.triggerSnapPostcard());
+    this.bindAction('zen-clear', () => extCtrl.clearZen?.());
+    this.bindAction('zen-exit', () => this.controller.returnToTitle());
+    this.bindAction('zen-mute', () => {
+      const muted = !this.controller.getSave().audio.muted;
+      this.controller.updateAudioSettings({ muted });
+      if (this.hudRefs.muteBtn) {
+        this.hudRefs.muteBtn.innerHTML = muted ? ICON_SOUND_OFF : ICON_SOUND_ON;
+      }
+    });
+  }
+
   private updateLiveHud(hud: ExtendedHudSnapshot): void {
+    if (hud.isZenMode) {
+      const activeActNum = hud.actIndex ?? hud.act.number;
+      const stage = this.screenContainer.querySelector('.zen-stage') as HTMLElement | null;
+      if (stage && stage.dataset.act !== String(activeActNum)) {
+        this.renderZenHud(hud);
+      }
+      return;
+    }
+
     const r = this.hudRefs;
     const isZoneActive = Boolean(hud.zoneActive ?? hud.overdriveActive);
     const feverVal =
@@ -801,6 +1105,29 @@ export class UIManager {
         r.chainBadge.style.display = 'none';
       }
     }
+    if (r.liveStars) {
+      if (hud.mode === 'campaign') {
+        const par = Math.max(1, hud.chamber.parScore);
+        const fallbackStars =
+          hud.score >= par * 1.55 ? 3 : hud.score >= par ? 2 : hud.score >= par * 0.55 ? 1 : 0;
+        const starsNow = Math.max(0, Math.min(3, hud.liveStars ?? fallbackStars));
+        const prevStars = Number(r.liveStars.dataset.stars ?? '-1');
+        r.liveStars.style.display = 'inline-flex';
+        if (prevStars !== starsNow) {
+          r.liveStars.dataset.stars = String(starsNow);
+          let html = '';
+          for (let s = 1; s <= 3; s++) {
+            const isEarned = starsNow >= s;
+            const justIgnited = prevStars >= 0 && s > prevStars && isEarned;
+            html += `<span class="hud-live-star ${isEarned ? 'earned' : ''} ${justIgnited ? 'ignite' : ''}">${ICON_MINI_STAR}</span>`;
+          }
+          r.liveStars.innerHTML = html;
+        }
+      } else {
+        r.liveStars.style.display = 'none';
+        r.liveStars.dataset.stars = '-1';
+      }
+    }
     if (r.reagentStrip) {
       const synergies =
         hud.activeSynergies && hud.activeSynergies.length > 0
@@ -868,6 +1195,7 @@ export class UIManager {
               : '';
           if (phaseKey && phaseKey !== this.lastBossPhaseKey) {
             this.lastBossPhaseKey = phaseKey;
+            this.bossPhaseBannerUntil = performance.now() + 2600;
             const romanPhase = hud.boss.phase === 3 ? 'III' : 'II';
             const headline = hud.bossPhaseBanner ?? `PHASE ${romanPhase} · ${hud.boss.phaseLabel.toUpperCase()}`;
             r.bossPhaseSlot.innerHTML = `
@@ -882,6 +1210,7 @@ export class UIManager {
         r.bossWrap.style.display = 'none';
         if (this.lastBossPhaseKey) {
           this.lastBossPhaseKey = '';
+          this.bossPhaseBannerUntil = 0;
           if (r.bossPhaseSlot) r.bossPhaseSlot.innerHTML = '';
         }
       }
@@ -904,6 +1233,29 @@ export class UIManager {
         }
       } else {
         r.onboardingBanner.style.display = 'none';
+      }
+    }
+    if (r.lassoWhisper) {
+      if (hud.bubbles && hud.bubbles.length > 0 && !this.lassoHintDismissed) {
+        this.markLassoHintSeen();
+      } else if (!this.lassoHintDismissed && !hud.onboarding.active && !hud.isZenMode) {
+        const elapsed = Math.max(0, hud.chamber.durationSec - hud.timeRemaining);
+        const clusterReady = (hud.enemiesAlive ?? 0) >= 3;
+        const chamberReady = hud.mode !== 'campaign' || hud.chamber.index >= 2;
+        if (this.lassoHintStartedAt === 0 && elapsed >= 3.2 && (chamberReady || clusterReady)) {
+          this.lassoHintStartedAt = performance.now();
+          r.lassoWhisper.classList.remove('fading');
+          r.lassoWhisper.style.display = 'inline-flex';
+        } else if (this.lassoHintStartedAt > 0) {
+          const shownMs = performance.now() - this.lassoHintStartedAt;
+          if (shownMs >= 6800) {
+            this.markLassoHintSeen();
+          } else if (shownMs >= 6000) {
+            r.lassoWhisper.classList.add('fading');
+          }
+        }
+      } else if (r.lassoWhisper.style.display !== 'none') {
+        r.lassoWhisper.style.display = 'none';
       }
     }
     if (r.pearlRow) {
@@ -947,10 +1299,16 @@ export class UIManager {
     const actTabsHtml = ACTS.map((a) => {
       const isSelected = a.id === activeAct.id;
       const world = ACT_WORLD_THEMES[a.id];
+      const actStars = CHAMBERS.filter((c) => c.actId === a.id).reduce(
+        (sum, c) => sum + (save.chambers[c.id]?.stars ?? 0),
+        0
+      );
+      const starClass = actStars >= 15 ? 'complete' : actStars > 0 ? 'has-stars' : '';
       return `
-        <button class="act-tab ${isSelected ? 'active' : ''}" style="--act-accent:${world.accent};--world-grad:${world.swatchGradient}" data-act="${a.id}" aria-label="Act ${a.number}: ${world.worldName}">
+        <button class="act-tab ${isSelected ? 'active' : ''}" style="--act-accent:${world.accent};--world-grad:${world.swatchGradient}" data-act="${a.id}" aria-label="Act ${a.number}: ${world.worldName}, ${actStars} of 15 stars">
           <span class="act-tab-swatch" aria-hidden="true"></span>
           <span class="act-tab-label"><span class="act-tab-roman">${world.roman}</span><span class="act-tab-world"> · ${world.shortName}</span></span>
+          <span class="act-tab-stars tabular-num ${starClass}" aria-hidden="true">★ ${actStars}/15</span>
         </button>
       `;
     }).join('');
@@ -1006,7 +1364,10 @@ export class UIManager {
 
           <div class="act-banner" style="--act-accent:${activeWorld.accent};--world-grad:${activeWorld.swatchGradient}">
             <span class="act-banner-sub">${escapeHtml(activeWorld.subtitle)}</span>
-            <span class="act-banner-twist">${escapeHtml(activeWorld.mechanicBadge)}</span>
+            <div class="act-banner-meta">
+              <span class="act-banner-twist">${escapeHtml(activeWorld.mechanicBadge)}</span>
+              <button class="act-zen-pill" data-action="atlas-zen" aria-label="Explore ${escapeHtml(activeWorld.worldName)} in Zen Sandbox">ZEN</button>
+            </div>
           </div>
 
           <div class="overlay-scroll">
@@ -1029,6 +1390,10 @@ export class UIManager {
     this.bindAction('close', () => this.controller.closeOverlay());
     this.bindAction('atlas-endless', () => this.controller.startEndless());
     this.bindAction('atlas-daily', () => this.controller.startDaily());
+    this.bindAction('atlas-zen', () => {
+      const extCtrl = this.controller as ExtendedController;
+      if (extCtrl.startZen) extCtrl.startZen(activeAct.number);
+    });
 
     this.screenContainer.querySelectorAll<HTMLElement>('[data-act]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1191,6 +1556,12 @@ export class UIManager {
                 <div class="gesture-head-row">${MICRO_SVG_TAP}<h3>03 · TAP TO HEAL</h3></div>
                 <p>Tap anywhere to fire a Pearl wave and heal thin film.</p>
               </div>
+
+              <div class="gesture-panel">
+                <div class="gesture-diagram-open">${GESTURE_SVG_LOOP}</div>
+                <div class="gesture-head-row">${MICRO_SVG_LOOP}<h3>04 · LOOP TO CAGE</h3></div>
+                <p>Draw a closed loop around foes to lift a 3D bubble. Tap to implode or slash mid-air.</p>
+              </div>
             </div>
 
             <h3 class="codex-section-heading">FIVE ARCHITECTURAL WORLDS</h3>
@@ -1239,10 +1610,27 @@ export class UIManager {
     this.bindAction('close', () => this.controller.closeOverlay());
   }
 
-  // ---------- 6. LIVE 3D THEMES / ATELIER (UNOBSTRUCTED BOTTOM DOCK) ----------
+  // ---------- 6. LIVE 3D ATELIER (THEMES | 360° BOSS RELIC GALLERY) ----------
 
-  private renderAtelier(): void {
+  private renderAtelier(hudArg?: ExtendedHudSnapshot): void {
+    if (this.relicDragCleanup) {
+      this.relicDragCleanup();
+      this.relicDragCleanup = null;
+    }
+
+    const hud = hudArg ?? (this.controller.getHud() as ExtendedHudSnapshot);
     const save = this.controller.getSave();
+    const extCtrl = this.controller as ExtendedController;
+
+    if (typeof hud.relicPreviewBoss === 'number') {
+      this.atelierTab = 'relics';
+      this.selectedRelicIndex = Math.max(0, Math.min(BOSS_RELICS.length - 1, hud.relicPreviewBoss));
+    } else if (hud.relicPreviewBoss === null) {
+      this.atelierTab = 'themes';
+    }
+
+    const isRelics = this.atelierTab === 'relics';
+
     const activeThemeId = this.controller.getActiveAtelierThemeId();
     const activeTheme = THEMES[activeThemeId];
     const unlocked = save.unlockedThemes.includes(activeTheme.id);
@@ -1282,21 +1670,44 @@ export class UIManager {
       })
       .join('');
 
-    this.screenContainer.innerHTML = `
-      <div class="atelier-stage">
-        <div class="atelier-topbar">
-          <div class="atelier-top-left">
-            <h2 class="atelier-title">THEMES</h2>
-            <span class="atelier-essence tabular-num">${ICON_PRISM_ESSENCE}${save.essences.toLocaleString()}</span>
+    const activeRelic = BOSS_RELICS[Math.max(0, Math.min(BOSS_RELICS.length - 1, this.selectedRelicIndex))];
+    const activeBossDef = BOSSES[activeRelic.bossId];
+    const relicVanquished = Boolean(save.chambers[activeRelic.chamberId]?.cleared);
+    const vanquishedRelicsCount = BOSS_RELICS.filter((r) => Boolean(save.chambers[r.chamberId]?.cleared)).length;
+
+    const relicTabsHtml = BOSS_RELICS.map((r) => {
+      const isSelected = r.index === activeRelic.index;
+      const cleared = Boolean(save.chambers[r.chamberId]?.cleared);
+      return `
+        <button
+          class="atelier-swatch-tab relic-tab ${isSelected ? 'selected' : ''} ${cleared ? 'equipped' : ''}"
+          data-relic-index="${r.index}"
+          aria-label="${escapeHtml(BOSSES[r.bossId].name)}"
+        >
+          <span class="relic-tab-icon">${renderBossSvg(r.bossId, 22)}</span>
+          <span class="atelier-swatch-label">${r.shortLabel}</span>
+        </button>
+      `;
+    }).join('');
+
+    const dockHtml = isRelics
+      ? `
+        <div class="atelier-bottom-dock relic-dock">
+          <div class="relic-swatch-strip" role="tablist" aria-label="Boss Relic Sculptures">
+            ${relicTabsHtml}
           </div>
-          <div class="utility-row">
-            ${(window as unknown as { NewtonAndroid?: { openLiveWallpaperPicker?: () => void } }).NewtonAndroid?.openLiveWallpaperPicker ? '<button class="pill-btn hero-primary pill-compact" data-action="android-wallpaper">WALLPAPER</button>' : ''}
-            <button class="pill-btn pill-secondary pill-compact" data-action="close">DONE</button>
+          <div class="atelier-active-bar relic-lore-bar">
+            <div class="atelier-active-info">
+              <div class="relic-name-row">
+                <span class="atelier-active-name">${escapeHtml(activeBossDef.name)}</span>
+                <span class="relic-status-tag ${relicVanquished ? 'cleared' : ''}">${relicVanquished ? 'VANQUISHED' : `ACT ${activeRelic.actRoman} BOSS`}</span>
+              </div>
+              <div class="atelier-active-tagline relic-lore-text">${escapeHtml(activeRelic.lore)}</div>
+            </div>
           </div>
         </div>
-
-        <div class="atelier-showcase-window" aria-hidden="true"></div>
-
+      `
+      : `
         <div class="atelier-bottom-dock" style="--bezel:${activeTheme.bezelColor}">
           <div class="atelier-swatch-strip" role="tablist" aria-label="Optical Frame Themes">
             ${swatchTabsHtml}
@@ -1315,40 +1726,146 @@ export class UIManager {
             </button>
           </div>
         </div>
+      `;
+
+    this.screenContainer.innerHTML = `
+      <div class="atelier-stage">
+        <div class="atelier-topbar">
+          <div class="atelier-top-left">
+            <div class="atelier-mode-switch" role="tablist" aria-label="Atelier Mode">
+              <button class="atelier-mode-tab ${!isRelics ? 'active' : ''}" data-atelier-tab="themes">THEMES</button>
+              <button class="atelier-mode-tab ${isRelics ? 'active' : ''}" data-atelier-tab="relics">RELICS</button>
+            </div>
+            ${!isRelics ? `<span class="atelier-essence tabular-num">${ICON_PRISM_ESSENCE}${save.essences.toLocaleString()}</span>` : ''}
+          </div>
+          <div class="utility-row">
+            ${isRelics ? `<button class="glyph-btn" data-action="relic-snap" title="Save 3D Relic Postcard" aria-label="Save 3D Relic Postcard">${ICON_CAMERA_SNAP}</button>` : ''}
+            ${!isRelics && (window as unknown as { NewtonAndroid?: { openLiveWallpaperPicker?: () => void } }).NewtonAndroid?.openLiveWallpaperPicker ? '<button class="pill-btn hero-primary pill-compact" data-action="android-wallpaper">WALLPAPER</button>' : ''}
+            <button class="pill-btn pill-secondary pill-compact" data-action="close">DONE</button>
+          </div>
+        </div>
+
+        <div class="atelier-showcase-window ${isRelics ? 'relic-orbit-zone' : ''}" data-role="relic-orbit-zone" aria-label="${isRelics ? 'Drag to rotate 3D Boss Relic' : ''}">
+          ${isRelics ? `<span class="atelier-relic-counter tabular-num" aria-label="Boss Relics Collected">${vanquishedRelicsCount} / ${BOSS_RELICS.length} RELICS</span>` : ''}
+          ${isRelics ? `<span class="relic-orbit-whisper ${this.relicSpun ? 'is-spun' : ''}" data-role="relic-orbit-whisper">DRAG TO ORBIT 3D RELIC</span>` : ''}
+        </div>
+
+        ${dockHtml}
       </div>
     `;
 
-    this.bindAction('close', () => this.controller.closeOverlay());
+    this.bindAction('relic-snap', () => this.triggerSnapPostcard());
+    this.bindAction('close', () => {
+      this.atelierTab = 'themes';
+      this.relicSpun = false;
+      this.controller.closeOverlay();
+      extCtrl.setRelicPreview?.(null);
+    });
     this.bindAction('android-wallpaper', () => {
       const bridge = (window as unknown as { NewtonAndroid?: { openLiveWallpaperPicker?: () => void; syncWallpaperTheme?: (t: string) => void } }).NewtonAndroid;
       bridge?.syncWallpaperTheme?.(activeTheme.id);
       bridge?.openLiveWallpaperPicker?.();
     });
 
-    this.screenContainer.querySelectorAll<HTMLElement>('[data-theme-preview]').forEach((btn) => {
+    this.screenContainer.querySelectorAll<HTMLElement>('[data-atelier-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const id = btn.dataset.themePreview as ThemeId;
-        if (id) {
-          this.controller.previewTheme(id);
-        }
-      });
-    });
-
-    this.screenContainer.querySelectorAll<HTMLElement>('[data-theme-select]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.themeSelect as ThemeId;
-        if (id) {
-          this.controller.selectTheme(id);
+        const nextTab = btn.dataset.atelierTab as 'themes' | 'relics';
+        if (nextTab && nextTab !== this.atelierTab) {
+          this.atelierTab = nextTab;
+          if (nextTab === 'relics') {
+            extCtrl.setRelicPreview?.(this.selectedRelicIndex);
+          } else {
+            extCtrl.setRelicPreview?.(null);
+          }
           this.renderAtelier();
         }
       });
     });
+
+    if (isRelics) {
+      this.screenContainer.querySelectorAll<HTMLElement>('[data-relic-index]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.relicIndex);
+          if (!Number.isNaN(idx)) {
+            this.selectedRelicIndex = idx;
+            extCtrl.setRelicPreview?.(idx);
+            this.renderAtelier();
+          }
+        });
+      });
+
+      const orbitZone = this.screenContainer.querySelector('[data-role="relic-orbit-zone"]') as HTMLElement | null;
+      if (orbitZone) {
+        let dragging = false;
+        let lastX = 0;
+        let lastY = 0;
+        let draggedDist = 0;
+        const onDown = (e: PointerEvent) => {
+          dragging = true;
+          lastX = e.clientX;
+          lastY = e.clientY;
+          orbitZone.setPointerCapture?.(e.pointerId);
+        };
+        const onMove = (e: PointerEvent) => {
+          if (!dragging) return;
+          const dx = e.clientX - lastX;
+          const dy = e.clientY - lastY;
+          lastX = e.clientX;
+          lastY = e.clientY;
+          draggedDist += Math.hypot(dx, dy);
+          if (!this.relicSpun && draggedDist > 12) {
+            this.relicSpun = true;
+            const whisper = this.screenContainer.querySelector('[data-role="relic-orbit-whisper"]');
+            if (whisper) whisper.classList.add('is-spun');
+          }
+          extCtrl.orbitRelic?.(dx, dy);
+        };
+        const onUp = () => {
+          dragging = false;
+        };
+        orbitZone.addEventListener('pointerdown', onDown);
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+        this.relicDragCleanup = () => {
+          orbitZone.removeEventListener('pointerdown', onDown);
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onUp);
+        };
+      }
+    } else {
+      this.screenContainer.querySelectorAll<HTMLElement>('[data-theme-preview]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.themePreview as ThemeId;
+          if (id) {
+            this.controller.previewTheme(id);
+          }
+        });
+      });
+
+      this.screenContainer.querySelectorAll<HTMLElement>('[data-theme-select]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.themeSelect as ThemeId;
+          if (id) {
+            this.controller.selectTheme(id);
+            this.renderAtelier();
+          }
+        });
+      });
+    }
   }
 
   // ---------- 7. SETTINGS (SINGLE-ROW 5-COLUMN QUALITY BAR) ----------
 
   private renderSettings(hud: ExtendedHudSnapshot): void {
     const save = this.controller.getSave();
+    const extCtrl = this.controller as ExtendedController;
+    const gyroEnabled = Boolean(
+      hud.gyroEnabled ??
+        extCtrl.isGyroEnabled?.() ??
+        (save as unknown as { gyroEnabled?: boolean }).gyroEnabled
+    );
     const tiers: Array<'auto' | QualityTier> = ['auto', 'ultra', 'high', 'medium', 'low'];
     const tierButtons = tiers
       .map(
@@ -1399,6 +1916,9 @@ export class UIManager {
                   <button class="pill-btn pill-secondary pill-compact" data-action="toggle-haptics">
                     HAPTICS · ${save.hapticsEnabled ? 'ON' : 'OFF'}
                   </button>
+                  <button class="pill-btn pill-secondary pill-compact" data-action="toggle-gyro">
+                    GYRO TILT · ${gyroEnabled ? 'ON' : 'OFF'}
+                  </button>
                   <button class="pill-btn pill-secondary pill-compact" data-action="reset-tutorial">
                     ${save.onboardingCompleted ? 'REPLAY TUTORIAL' : 'TUTORIAL READY'}
                   </button>
@@ -1423,6 +1943,9 @@ export class UIManager {
     this.bindAction('toggle-haptics', () => {
       this.controller.setHapticsEnabled(!this.controller.getSave().hapticsEnabled);
       this.renderSettings(this.controller.getHud() as ExtendedHudSnapshot);
+    });
+    this.bindAction('toggle-gyro', () => {
+      void this.toggleGyroSetting(gyroEnabled);
     });
     this.bindAction('reset-tutorial', () => {
       this.controller.resetOnboarding();
@@ -1451,6 +1974,30 @@ export class UIManager {
         }
       });
     });
+  }
+
+  private async toggleGyroSetting(currentlyEnabled: boolean): Promise<void> {
+    const extCtrl = this.controller as ExtendedController;
+    const target = !currentlyEnabled;
+    if (target) {
+      try {
+        const doe = (window as unknown as {
+          DeviceOrientationEvent?: { requestPermission?: () => Promise<string> };
+        }).DeviceOrientationEvent;
+        if (doe && typeof doe.requestPermission === 'function') {
+          const perm = await doe.requestPermission();
+          if (perm !== 'granted') {
+            extCtrl.setGyroEnabled?.(false);
+            this.renderSettings(this.controller.getHud() as ExtendedHudSnapshot);
+            return;
+          }
+        }
+      } catch {
+        // Ignore iOS permission rejection or unsupported browsers gracefully
+      }
+    }
+    extCtrl.setGyroEnabled?.(target);
+    this.renderSettings(this.controller.getHud() as ExtendedHudSnapshot);
   }
 
   private renderSlider(key: string, label: string, value: number): string {
@@ -1552,6 +2099,28 @@ export class UIManager {
             : `DAILY · ${twistName} · ${world.worldName}`
         : `${world.worldName} · ${hud.chamber.name}`;
 
+    const unlockedRelicIdx =
+      typeof hud.newlyUnlockedRelicBoss === 'number' &&
+      hud.newlyUnlockedRelicBoss >= 0 &&
+      hud.newlyUnlockedRelicBoss < BOSS_RELICS.length
+        ? hud.newlyUnlockedRelicBoss
+        : null;
+    const unlockedRelicMeta = unlockedRelicIdx !== null ? BOSS_RELICS[unlockedRelicIdx] : null;
+    const unlockedRelicBoss = unlockedRelicMeta ? BOSSES[unlockedRelicMeta.bossId] : null;
+    const relicUnlockHtml =
+      unlockedRelicMeta && unlockedRelicBoss
+        ? `
+          <div class="victory-relic-banner">
+            <span class="victory-relic-icon">${renderBossSvg(unlockedRelicMeta.bossId, 24)}</span>
+            <div class="victory-relic-copy">
+              <span class="victory-relic-kicker">RELIC UNLOCKED</span>
+              <span class="victory-relic-name">${escapeHtml(unlockedRelicBoss.name)}</span>
+            </div>
+            <button class="pill-btn pill-secondary pill-compact victory-relic-btn" data-action="inspect-relic">INSPECT IN 3D</button>
+          </div>
+        `
+        : '';
+
     this.screenContainer.innerHTML = `
       <div class="overlay-backdrop victory-backdrop">
         <div class="ceremony-stage" style="--world-grad:${world.swatchGradient};--world-accent:${world.accent}">
@@ -1579,6 +2148,7 @@ export class UIManager {
             </div>
           </div>
 
+          ${relicUnlockHtml}
           ${synergyRibbonHtml}
 
           <div class="ceremony-actions">
@@ -1599,6 +2169,19 @@ export class UIManager {
       if (isCampaignFinale) this.controller.startEndless();
       else this.controller.advanceFromVictory();
     });
+    if (unlockedRelicIdx !== null) {
+      this.bindAction('inspect-relic', () => {
+        const extCtrl = this.controller as ExtendedController;
+        this.atelierTab = 'relics';
+        this.selectedRelicIndex = unlockedRelicIdx;
+        if (extCtrl.openRelics) {
+          extCtrl.openRelics(unlockedRelicIdx);
+        } else {
+          this.controller.openAtelier();
+          extCtrl.setRelicPreview?.(unlockedRelicIdx);
+        }
+      });
+    }
     this.bindAction('restart', () => this.controller.restartChamber());
     this.bindAction('atlas', () => this.controller.openAtlas());
     this.bindAction('title', () => this.controller.returnToTitle());
@@ -1665,6 +2248,24 @@ export class UIManager {
     this.bindAction('title', () => this.controller.returnToTitle());
   }
 
+  private triggerSnapPostcard(): void {
+    const extCtrl = this.controller as ExtendedController;
+    extCtrl.snapPostcard?.();
+
+    const flash = document.createElement('div');
+    flash.className = 'optical-shutter-flash';
+    flash.setAttribute('aria-hidden', 'true');
+    this.root.appendChild(flash);
+    window.setTimeout(() => flash.remove(), 220);
+
+    this.root.querySelectorAll('.postcard-toast').forEach((el) => el.remove());
+    const toast = document.createElement('div');
+    toast.className = 'postcard-toast';
+    toast.textContent = 'POSTCARD SAVED';
+    this.root.appendChild(toast);
+    window.setTimeout(() => toast.remove(), 1750);
+  }
+
   private bindAction(action: string, handler: () => void): void {
     const el = this.screenContainer.querySelector(`[data-action="${action}"]`);
     if (el) el.addEventListener('click', handler);
@@ -1674,6 +2275,10 @@ export class UIManager {
     if (this.titleTouchCleanup) {
       this.titleTouchCleanup();
       this.titleTouchCleanup = null;
+    }
+    if (this.relicDragCleanup) {
+      this.relicDragCleanup();
+      this.relicDragCleanup = null;
     }
     if (this.unsubscribe) {
       this.unsubscribe();

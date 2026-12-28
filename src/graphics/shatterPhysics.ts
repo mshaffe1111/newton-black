@@ -192,7 +192,7 @@ export class ShatterDebrisSystem {
     colorHex: string,
     count: number,
     intensity = 1.0,
-    luminousOnly = false
+    luminousOnly: boolean | 'rainbow' = false
   ): void {
     this.tmpAccent.set(colorHex || '#c8d6ee');
     const n = Math.min(Math.max(4, Math.round(count)), 48);
@@ -242,7 +242,11 @@ export class ShatterDebrisSystem {
       slot.life = slot.maxLife;
 
       const roll = Math.random();
-      if (luminousOnly) {
+      if (luminousOnly === 'rainbow') {
+        // Bubble Cage Pop: full-spectrum iridescent thin-film rainbow crystal fountain!
+        const hue = (i / n + Math.random() * 0.12) % 1.0;
+        slot.baseColor.setHSL(hue, 0.92, 0.68);
+      } else if (luminousOnly) {
         // Sunlit Title / Victory mode: 100% luminous champagne-gold, turquoise & diamond crystal glints (ZERO dark flecks!)
         if (roll < 0.45) {
           slot.baseColor.set('#ffe59e').lerp(this.tmpAccent, 0.25);

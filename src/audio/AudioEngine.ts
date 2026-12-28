@@ -31,19 +31,34 @@ const SFX_REVERB_SEND: Record<SfxId, number> = {
   sfx_rim_shatter: 0.65,
 };
 
-// Luminous D-major / B-minor pentatonic glass-harp scale (Hz) for ascending 2x -> 4x -> 8x cascades
-const PENTATONIC_HZ = [
-  587.33, // D5 (1x)
-  659.25, // E5 (2x)
-  739.99, // F#5 (3x)
-  880.0,  // A5 (4x)
-  987.77, // B5 (5x)
-  1174.66, // D6 (6x)
-  1318.51, // E6 (7x)
-  1479.98, // F#6 (8x Sovereign)
-] as const;
+export interface AudioFftBands {
+  bass: number;
+  mid: number;
+  treble: number;
+  energy: number;
+  beatPulse: number;
+}
 
-// Musical pentatonic playback ratios so real foley shred samples climb harmonically in tune
+// 5 World-Distinct Harmonic Scales (Hz) — all procedural chimes, combos & bubbles quantize to the active Act's key!
+// Act 1: D Lydian | Act 2: D Dorian | Act 3: F# Ionian | Act 4: A Phrygian-Dominant | Act 5: C# Harmonic Minor
+const ACT_SCALES_HZ: Record<number, readonly number[]> = {
+  1: [587.33, 659.25, 739.99, 830.61, 880.0, 987.77, 1108.73, 1174.66],
+  2: [587.33, 659.25, 698.46, 783.99, 880.0, 987.77, 1046.5, 1174.66],
+  3: [739.99, 830.61, 932.33, 987.77, 1108.73, 1244.51, 1396.91, 1479.98],
+  4: [440.0, 466.16, 554.37, 587.33, 659.25, 698.46, 783.99, 880.0],
+  5: [554.37, 622.25, 659.25, 739.99, 830.61, 880.0, 1046.5, 1108.73],
+};
+
+// Musical tempo (BPM) per World for continuous subtle FFT rhythmic synesthesia cadence
+const ACT_BPM: Record<number, number> = {
+  1: 96,
+  2: 108,
+  3: 88,
+  4: 114,
+  5: 102,
+};
+
+// Musical ascending playback ratios so real foley shred samples climb harmonically in tune
 const PENTATONIC_RATIOS = [1.0, 1.1225, 1.2599, 1.4983, 1.6818, 1.8877, 2.0, 2.0] as const;
 
 interface ActiveMusicVoice {
@@ -68,6 +83,12 @@ export class AudioEngine implements IAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private masterLimiter: DynamicsCompressorNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private fftBins = new Uint8Array(64);
+  private fftBands: AudioFftBands = { bass: 0, mid: 0, treble: 0, energy: 0, beatPulse: 0 };
+  private smoothedBass = 0;
+  private beatPulseDecay = 0;
+  private activeActScale = 1;
   private musicBus: GainNode | null = null;
   private musicDuckGain: GainNode | null = null;
   private tensionFilter: BiquadFilterNode | null = null;
@@ -133,9 +154,9 @@ export class AudioEngine implements IAudioEngine {
         this.ctx = new AudioCtx();
         this.masterGain = this.ctx.createGain();
         this.masterLimiter = this.ctx.createDynamicsCompressor();
-        this.masterLimiter.threshold.value = -5.5;
-        this.masterLimiter.knee.value = 10;
-        this.masterLimiter.ratio.value = 4.5;
+        this.masterLimiter.threshold.value = -8.0;
+        this.masterLimiter.knee.value = 8;
+        this.masterLimiter.ratio.value = 6.0;
         this.masterLimiter.attack.value = 0.004;
         this.masterLimiter.release.value = 0.14;
 
@@ -238,6 +259,15 @@ export class AudioEngine implements IAudioEngine {
         this.masterGain.connect(this.masterLimiter);
         this.masterLimiter.connect(this.ctx.destination);
 
+        // Zero-GC Live FFT Analyser side-tap for Tetris-Effect World & Fluid synesthesia!
+        this.analyser = this.ctx.createAnalyser();
+        this.analyser.fftSize = 128;
+        this.analyser.smoothingTimeConstant = 0.78;
+        if (this.fftBins.length !== this.analyser.frequencyBinCount) {
+          this.fftBins = new Uint8Array(this.analyser.frequencyBinCount);
+        }
+        this.masterLimiter.connect(this.analyser);
+
         this.syncVolumes();
         this.applyTensionFilter();
         void this.preloadCoreFoley();
@@ -282,6 +312,103 @@ export class AudioEngine implements IAudioEngine {
     return buf;
   }
 
+  setActScale(actIndex: number): void {
+    this.activeActScale = Math.max(1, Math.min(5, Math.round(actIndex)));
+  }
+
+  private getActScale(): readonly number[] {
+    return ACT_SCALES_HZ[this.activeActScale] ?? ACT_SCALES_HZ[1];
+  }
+
+  /**
+   * Cycles harmonic progression root across I -> IV -> V -> vi every 16 beats per World,
+   * so Zen glass-harp arpeggios, Bubble shimmers, Stitch chimes & Cascades evolve musically!
+   */
+  private getProgressionRootOffset(): number {
+    const bpm = ACT_BPM[this.activeActScale] ?? 100;
+    const tSec = this.ctx ? this.ctx.currentTime : performance.now() * 0.001;
+    const chordIdx = Math.floor((tSec * (bpm / 60)) / 16) % 4;
+    // Scale degree offsets for I (0), IV (3), V (4), vi (5)
+    const progression = [0, 3, 4, 5];
+    return progression[chordIdx] ?? 0;
+  }
+
+  private getChordVoicedHz(degreeOffset: number): number {
+    const scale = this.getActScale();
+    const root = this.getProgressionRootOffset();
+    const total = root + degreeOffset;
+    const idx = ((total % 7) + 7) % 7;
+    const octaves = Math.floor(total / 7);
+    let hz = scale[idx] * Math.pow(2, octaves);
+    // Keep glass-harp voices inside the lush crystal sweet spot [420Hz..1760Hz]
+    while (hz > 1760) hz *= 0.5;
+    while (hz < 420) hz *= 2.0;
+    return hz;
+  }
+
+  /**
+   * Zero-GC live WebAudio FFT band extraction (`bass`, `mid`, `treble`, `energy`, `beatPulse` in 0..1)
+   * powering synchronized 3D World & Thin-Film Liquid audio synesthesia at locked 60 FPS!
+   */
+  getAudioBands(): AudioFftBands {
+    const bpm = ACT_BPM[this.activeActScale] ?? 100;
+    const tSec = this.ctx ? this.ctx.currentTime : performance.now() * 0.001;
+    const beatPhase = (tSec * (bpm / 60)) % 1;
+    // Crisp musical downbeat curve so all 5 Worlds breathe continuously on the World's rhythm
+    const rhythmicCadence = Math.pow(Math.max(0, 1 - beatPhase * 2.15), 2.0);
+    const hasActiveSound =
+      !this.settings.muted &&
+      (this.activeMusic !== null || this.ambienceStoppables.length > 0 || this.pendingTrackId !== null);
+
+    if (!this.ctx || !this.analyser || this.settings.muted || this.ctx.state !== 'running') {
+      const idleFloor = hasActiveSound ? 0.06 + rhythmicCadence * 0.22 : 0;
+      this.fftBands.bass = Math.max(this.fftBands.bass * 0.85, idleFloor * 0.85);
+      this.fftBands.mid = Math.max(this.fftBands.mid * 0.85, idleFloor * 0.55);
+      this.fftBands.treble = Math.max(this.fftBands.treble * 0.85, idleFloor * 0.35);
+      this.fftBands.energy = Math.max(this.fftBands.energy * 0.85, idleFloor * 0.7);
+      this.fftBands.beatPulse = Math.max(this.fftBands.beatPulse * 0.84, idleFloor);
+      if (this.fftBands.bass < 0.0005) this.fftBands.bass = 0;
+      if (this.fftBands.mid < 0.0005) this.fftBands.mid = 0;
+      if (this.fftBands.treble < 0.0005) this.fftBands.treble = 0;
+      if (this.fftBands.energy < 0.0005) this.fftBands.energy = 0;
+      if (this.fftBands.beatPulse < 0.0005) this.fftBands.beatPulse = 0;
+      return this.fftBands;
+    }
+
+    this.analyser.getByteFrequencyData(this.fftBins);
+    const len = this.fftBins.length;
+    if (len < 16) return this.fftBands;
+
+    // At 48kHz / fftSize=128 (~375Hz/bin): bins 0..2 = bass, 3..11 = mid, 12..32 = treble
+    const bassRaw = (this.fftBins[0] * 0.5 + this.fftBins[1] * 0.35 + this.fftBins[2] * 0.15) / 255;
+    let midSum = 0;
+    for (let i = 3; i <= 11; i++) midSum += this.fftBins[i];
+    const midRaw = midSum / (9 * 255);
+
+    const trebleEnd = Math.min(len - 1, 32);
+    let trebleSum = 0;
+    for (let i = 12; i <= trebleEnd; i++) trebleSum += this.fftBins[i];
+    const trebleRaw = trebleSum / (Math.max(1, trebleEnd - 11) * 255);
+
+    const bass = Math.min(1, bassRaw * 1.25);
+    const mid = Math.min(1, midRaw * 1.45);
+    const treble = Math.min(1, trebleRaw * 1.85);
+    const energy = Math.min(1, bass * 0.46 + mid * 0.34 + treble * 0.2);
+
+    const bassFlux = Math.max(0, bass - this.smoothedBass * 1.04);
+    this.smoothedBass = this.smoothedBass * 0.88 + bass * 0.12;
+    const musicalHeartbeat = hasActiveSound ? 0.08 + rhythmicCadence * (0.26 + energy * 0.32) : 0;
+    this.beatPulseDecay = Math.min(1, Math.max(this.beatPulseDecay * 0.86, bassFlux * 3.8, musicalHeartbeat));
+    if (this.beatPulseDecay < 0.0005) this.beatPulseDecay = 0;
+
+    this.fftBands.bass = Math.max(bass, musicalHeartbeat * 0.5);
+    this.fftBands.mid = mid;
+    this.fftBands.treble = treble;
+    this.fftBands.energy = Math.max(energy, musicalHeartbeat * 0.45);
+    this.fftBands.beatPulse = this.beatPulseDecay;
+    return this.fftBands;
+  }
+
   /**
    * Layers a subtle, world-unique procedural acoustic ambience bed beneath the Lyria BGM:
    * Act 1: Sunlit glass wind-chime shimmer | Act 2: Rain-on-glass courtyard | Act 3: Borealis crystal aurora
@@ -289,6 +416,7 @@ export class AudioEngine implements IAudioEngine {
    */
   setActAmbience(actIndex: number): void {
     const clamped = Math.max(0, Math.min(5, Math.round(actIndex)));
+    if (clamped >= 1) this.activeActScale = clamped;
     this.pendingAmbienceAct = clamped;
     if (this.disposed || !this.ctx || !this.ambienceBus) return;
     if (this.currentAmbienceAct === clamped && this.ambienceStoppables.length > 0) return;
@@ -770,7 +898,8 @@ export class AudioEngine implements IAudioEngine {
    * crystalline glass-harp overtones blooming through the Cathedral Convolver.
    */
   playComboShred(chain: number, panX = 0): void {
-    const idx = Math.max(0, Math.min(PENTATONIC_HZ.length - 1, chain - 1));
+    const scale = this.getActScale();
+    const idx = Math.max(0, Math.min(scale.length - 1, chain - 1));
     const ratio = PENTATONIC_RATIOS[idx];
     this.playSfx('sfx_shred_combo', ratio, Math.min(1.12, 0.92 + idx * 0.03), panX);
 
@@ -778,78 +907,74 @@ export class AudioEngine implements IAudioEngine {
       return;
     }
 
-    const baseHz = PENTATONIC_HZ[idx];
+    const baseHz = scale[idx];
     const now = this.ctx.currentTime;
 
-    // Layer crystalline glass-harp note + ascending chordal bloom on high chains
+    // Layer crystalline glass-harp note + ascending chordal bloom quantized to the active Act's scale!
     this.triggerGlassHarpNote(baseHz, now, 0.22, 0.68, panX);
     if (chain >= 2) {
-      // Ascending fifth/interval sparkle (2x Chain)
-      const secondHz = PENTATONIC_HZ[Math.min(PENTATONIC_HZ.length - 1, idx + 2)];
+      const secondHz = scale[Math.min(scale.length - 1, idx + 2)];
       this.triggerGlassHarpNote(secondHz, now + 0.042, 0.16, 0.72, panX * 0.7 + 0.18);
       this.playSubThump(0.55, 110);
     }
     if (chain >= 3) {
-      // Radiant octave bloom (4x Cascade)
       this.triggerGlassHarpNote(baseHz * 2.0, now + 0.082, 0.13, 0.85, panX * 0.5 - 0.22);
       this.playSubThump(0.75, 98);
     }
     if (chain >= 4) {
-      // Sovereign cathedral halo chord (8x Sovereign!)
-      const highFifth = PENTATONIC_HZ[Math.min(PENTATONIC_HZ.length - 1, idx + 3)] * 1.5;
+      const highFifth = scale[Math.min(scale.length - 1, idx + 3)] * 1.5;
       this.triggerGlassHarpNote(highFifth, now + 0.125, 0.12, 1.05, 0);
       this.playSubThump(0.95, 86);
     }
     if (chain >= 5) {
-      // 16x TRANSCENDENT: Warm cathedral brass fifth + high crystalline shimmer halo!
-      this.triggerWarmBrassVoice(220.0, now, 0.12, 0.95, panX * 0.3);
-      this.triggerGlassHarpNote(1760.0, now + 0.16, 0.11, 1.25, -panX * 0.4);
+      this.triggerWarmBrassVoice(scale[0] * 0.375, now, 0.12, 0.95, panX * 0.3);
+      this.triggerGlassHarpNote(scale[7] * 1.5, now + 0.16, 0.11, 1.25, -panX * 0.4);
     }
   }
 
   /**
    * Ascending glass-harp flourish on Stitch welds (extra luminous fifth on Clutch Welds)
-   * and Onboarding Beat completions.
+   * quantized to the active Act's harmonic key.
    */
   playStitchHarmonic(isClutch: boolean, panX = 0): void {
     if (!this.ensureContextActive() || !this.ctx || !this.sfxBus) {
       return;
     }
     const now = this.ctx.currentTime;
-    this.triggerGlassHarpNote(isClutch ? 880 : 659.25, now, isClutch ? 0.17 : 0.11, 0.55, panX);
+    this.triggerGlassHarpNote(this.getChordVoicedHz(isClutch ? 4 : 2), now, isClutch ? 0.17 : 0.11, 0.55, panX);
     if (isClutch) {
-      this.triggerGlassHarpNote(1318.51, now + 0.048, 0.14, 0.78, panX * 0.6);
+      this.triggerGlassHarpNote(this.getChordVoicedHz(7), now + 0.048, 0.14, 0.78, panX * 0.6);
       this.playSubThump(0.62, 108);
     }
   }
 
   /**
-   * Crisp celebratory ascending pentatonic chime for Onboarding Beats 0 -> 4.
+   * Crisp celebratory ascending scale chime for Onboarding Beats 0 -> 4.
    */
   playOnboardingChime(completedStep: number): void {
     if (!this.ensureContextActive() || !this.ctx || !this.sfxBus) {
       return;
     }
+    const scale = this.getActScale();
     const now = this.ctx.currentTime;
     const baseIdx = Math.max(0, Math.min(4, completedStep));
-    this.triggerGlassHarpNote(PENTATONIC_HZ[baseIdx], now, 0.16, 0.65, -0.15);
-    this.triggerGlassHarpNote(PENTATONIC_HZ[baseIdx + 2], now + 0.065, 0.15, 0.8, 0.15);
+    this.triggerGlassHarpNote(scale[baseIdx], now, 0.16, 0.65, -0.15);
+    this.triggerGlassHarpNote(scale[baseIdx + 2], now + 0.065, 0.15, 0.8, 0.15);
     if (completedStep >= 3) {
-      // Final awakening triad bloom
-      this.triggerGlassHarpNote(PENTATONIC_HZ[5], now + 0.13, 0.16, 1.05, 0);
-      this.triggerGlassHarpNote(PENTATONIC_HZ[7], now + 0.195, 0.13, 1.25, 0);
+      this.triggerGlassHarpNote(scale[5], now + 0.13, 0.16, 1.05, 0);
+      this.triggerGlassHarpNote(scale[7], now + 0.195, 0.13, 1.25, 0);
     }
   }
 
   /**
    * Escalating Balatro x Tetris Effect sequential detonation chime during PRISM ZONE Symphonic Cascade!
-   * Climbs luminous pentatonic intervals + cathedral brass swell from x2 -> x4 -> x8 -> x16 -> x32!!
    */
   playZoneCascadeNote(stepIdx: number, panX = 0): void {
     if (!this.ensureContextActive() || !this.ctx || !this.sfxBus) return;
+    const scale = this.getActScale();
     const now = this.ctx.currentTime;
-    const idx = Math.max(0, Math.min(PENTATONIC_HZ.length - 1, stepIdx));
-    const hz = PENTATONIC_HZ[idx];
+    const idx = Math.max(0, Math.min(scale.length - 1, stepIdx));
+    const hz = scale[idx];
     this.triggerGlassHarpNote(hz, now, 0.24, 0.95, panX);
     this.triggerGlassHarpNote(hz * 1.5, now + 0.032, 0.16, 1.05, panX * 0.5);
     if (stepIdx >= 3) {
@@ -857,6 +982,152 @@ export class AudioEngine implements IAudioEngine {
       this.triggerGlassHarpNote(hz * 2.0, now + 0.06, 0.15, 1.2, -panX * 0.4);
     }
     this.playSubThump(Math.min(1.0, 0.65 + stepIdx * 0.08), Math.max(76, 118 - stepIdx * 6));
+  }
+
+  /**
+   * Buoyant rising glass-bell inflation harmonic when a 3D Soap Bubble Cage lifts off the film!
+   */
+  playBubbleInflate(radius = 0.22, panX = 0): void {
+    this.playSfx('sfx_pearl_pop', 1.28, 0.65, panX);
+    if (!this.ensureContextActive() || !this.ctx || !this.sfxBus) return;
+    const now = this.ctx.currentTime;
+    const sizeShift = Math.max(0.88, Math.min(1.12, 1.08 - radius * 0.45));
+    this.triggerGlassHarpNote(this.getChordVoicedHz(0) * sizeShift, now, 0.14, 0.72, panX);
+    this.triggerGlassHarpNote(this.getChordVoicedHz(2) * sizeShift, now + 0.048, 0.13, 0.8, panX * 0.7 + 0.1);
+    this.triggerGlassHarpNote(this.getChordVoicedHz(4) * sizeShift, now + 0.095, 0.12, 0.9, panX * 0.5 - 0.1);
+  }
+
+  /**
+   * Euphoric crystal-harp chord + warm cathedral bloom when popping a hovering 3D Soap Bubble Cage!
+   */
+  playBubblePopChord(trappedCount = 1, panX = 0): void {
+    const pitch = Math.min(1.75, 1.15 + Math.max(0, trappedCount - 1) * 0.12);
+    this.playSfx('sfx_shred_combo', pitch, 0.98, panX);
+    if (!this.ensureContextActive() || !this.ctx || !this.sfxBus) return;
+    const now = this.ctx.currentTime;
+    const degrees = [0, 2, 4, 7];
+    for (let i = 0; i < degrees.length; i++) {
+      this.triggerGlassHarpNote(this.getChordVoicedHz(degrees[i]), now + i * 0.03, 0.18, 0.95 + i * 0.08, panX * 0.5 + (i - 1.5) * 0.15);
+    }
+    if (trappedCount >= 2) {
+      this.triggerWarmBrassVoice(this.getChordVoicedHz(0) * 0.25, now, 0.15, 1.05, panX * 0.4);
+      this.triggerGlassHarpNote(this.getChordVoicedHz(4) * 1.5, now + 0.12, 0.14, 1.2, 0);
+    }
+    this.playSubThump(Math.min(1.0, 0.72 + trappedCount * 0.08), 96);
+  }
+
+  /**
+   * Razor-crisp mid-air harmonic slice chord on AIR SUTURE bubble slash!
+   */
+  playAirSutureChord(panX = 0): void {
+    this.playSfx('sfx_stitch_weld', 1.38, 0.96, panX);
+    if (!this.ensureContextActive() || !this.ctx || !this.sfxBus) return;
+    const now = this.ctx.currentTime;
+    this.triggerGlassHarpNote(this.getChordVoicedHz(4), now, 0.18, 0.85, panX - 0.18);
+    this.triggerGlassHarpNote(this.getChordVoicedHz(6), now + 0.025, 0.16, 0.9, panX + 0.18);
+    this.triggerGlassHarpNote(this.getChordVoicedHz(7) * 1.25, now + 0.055, 0.14, 1.05, 0);
+    this.playSubThump(0.76, 112);
+  }
+
+  /**
+   * Soft rising harmonic glass-harp shimmer while tracing a curving Bubble-Lasso loop!
+   */
+  playLassoShimmer(progress01: number, panX = 0): void {
+    if (!this.ensureContextActive() || !this.ctx || !this.sfxBus) return;
+    const deg = Math.max(0, Math.min(7, Math.floor(progress01 * 8)));
+    const now = this.ctx.currentTime;
+    this.triggerGlassHarpNote(this.getChordVoicedHz(deg), now, 0.075 + progress01 * 0.045, 0.48, panX);
+  }
+
+  /**
+   * Ascending Act-scale crystalline cascade leap for Bubble-to-Bubble Domino Chains (`CHAIN CAGE ×N!`).
+   */
+  playBubbleChainChord(chainStep: number, trappedTotal = 1, panX = 0): void {
+    const step = Math.max(1, Math.min(6, chainStep));
+    this.playSfx('sfx_shred_combo', Math.min(2.0, 1.18 + step * 0.14), 0.98, panX);
+    if (!this.ensureContextActive() || !this.ctx || !this.sfxBus) return;
+    const now = this.ctx.currentTime;
+    this.triggerGlassHarpNote(this.getChordVoicedHz(step), now, 0.2, 0.92, panX);
+    this.triggerGlassHarpNote(this.getChordVoicedHz(step + 2), now + 0.032, 0.17, 1.0, panX * 0.5 + 0.14);
+    this.triggerGlassHarpNote(this.getChordVoicedHz(step + 4), now + 0.064, 0.15, 1.18, -panX * 0.4);
+    if (step >= 2 || trappedTotal >= 3) {
+      this.triggerWarmBrassVoice(this.getChordVoicedHz(0) * 0.25, now, 0.14, 1.05, panX * 0.3);
+    }
+    this.playSubThump(Math.min(1.0, 0.72 + step * 0.07), Math.max(78, 114 - step * 6));
+  }
+
+  /**
+   * Prestigious Cathedral Brass + Glass-Harp Fanfare when unlocking a 3D Boss Relic on Victory!
+   */
+  playRelicUnlockFanfare(): void {
+    if (!this.ensureContextActive() || !this.ctx || !this.sfxBus) return;
+    const scale = this.getActScale();
+    const now = this.ctx.currentTime;
+    this.triggerWarmBrassVoice(scale[0] * 0.25, now, 0.15, 1.65, -0.22);
+    this.triggerWarmBrassVoice(scale[4] * 0.25, now + 0.04, 0.14, 1.7, 0.22);
+    this.triggerWarmBrassVoice(scale[0] * 0.5, now + 0.08, 0.12, 1.75, 0);
+    const fanfare = [scale[0], scale[2], scale[4], scale[6], scale[7]];
+    for (let i = 0; i < fanfare.length; i++) {
+      this.triggerGlassHarpNote(fanfare[i], now + 0.06 + i * 0.065, 0.17, 1.35, (i - 2) * 0.16);
+    }
+    this.playSubThump(0.92, 86);
+  }
+
+  /**
+   * Crisp optical aperture click + champagne crystal chime for Zen & Relic `SNAP` postcards!
+   */
+  playShutterChime(): void {
+    this.playSfx('sfx_ui_blade', 1.48, 0.78, 0);
+    if (!this.ensureContextActive() || !this.ctx || !this.sfxBus) return;
+    const scale = this.getActScale();
+    const now = this.ctx.currentTime;
+    this.triggerGlassHarpNote(scale[4], now + 0.015, 0.12, 0.65, -0.15);
+    this.triggerGlassHarpNote(scale[7], now + 0.055, 0.13, 0.85, 0.15);
+  }
+
+  /**
+   * Delicate ascending golden star-bell chime when crossing 1-Star, 2-Star, or 3-Star Par mid-match!
+   */
+  playStarEarnedChime(starIndex: 1 | 2 | 3): void {
+    if (!this.ensureContextActive() || !this.ctx || !this.sfxBus) return;
+    const scale = this.getActScale();
+    const now = this.ctx.currentTime;
+    this.triggerGlassHarpNote(scale[2], now, 0.13, 0.85, -0.2);
+    this.triggerGlassHarpNote(scale[4], now + 0.055, 0.14, 0.95, 0.2);
+    if (starIndex >= 2) {
+      this.triggerGlassHarpNote(scale[6], now + 0.11, 0.14, 1.05, 0);
+    }
+    if (starIndex >= 3) {
+      this.triggerGlassHarpNote(scale[7] * 1.5, now + 0.165, 0.15, 1.3, 0);
+      this.triggerWarmBrassVoice(scale[0] * 0.5, now + 0.04, 0.08, 0.95, 0);
+    }
+  }
+
+  /**
+   * Crisp amber-shatter harmonic chord when crushing Broodmother's Rupture Egg Sacs!
+   */
+  playBroodCrushChord(panX = 0): void {
+    this.playSfx('sfx_shred_combo', 1.24, 0.92, panX);
+    if (!this.ensureContextActive() || !this.ctx || !this.sfxBus) return;
+    const scale = this.getActScale();
+    const now = this.ctx.currentTime;
+    this.triggerGlassHarpNote(scale[3], now, 0.16, 0.72, panX);
+    this.triggerGlassHarpNote(scale[5], now + 0.036, 0.15, 0.85, panX * 0.5 + 0.15);
+    this.playSubThump(0.72, 114);
+  }
+
+  /**
+   * Crystalline icy-steam quench chord when slicing Boss 3's molten Thermal Exhale Ring!
+   */
+  playThermalQuenchChord(panX = 0): void {
+    this.playSfx('sfx_stitch_weld', 1.42, 0.98, panX);
+    if (!this.ensureContextActive() || !this.ctx || !this.sfxBus) return;
+    const scale = this.getActScale();
+    const now = this.ctx.currentTime;
+    this.triggerGlassHarpNote(scale[4], now, 0.17, 0.85, panX - 0.15);
+    this.triggerGlassHarpNote(scale[7], now + 0.032, 0.16, 0.95, panX + 0.15);
+    this.triggerGlassHarpNote(scale[7] * 1.5, now + 0.072, 0.14, 1.15, 0);
+    this.playSubThump(0.84, 98);
   }
 
   /**
@@ -881,11 +1152,11 @@ export class AudioEngine implements IAudioEngine {
     if (!this.ensureContextActive() || !this.ctx || !this.sfxBus) return;
     const now = this.ctx.currentTime;
     const norm = Math.max(0, Math.min(0.999, (arenaX + arenaY * 0.65 + 1.4) / 2.8));
-    const baseIdx = Math.min(PENTATONIC_HZ.length - 3, Math.floor(norm * (PENTATONIC_HZ.length - 2)));
+    const baseDeg = Math.floor(norm * 5);
     const pan = Math.max(-0.75, Math.min(0.75, arenaX));
-    this.triggerGlassHarpNote(PENTATONIC_HZ[baseIdx], now, 0.14, 1.05, pan);
-    this.triggerGlassHarpNote(PENTATONIC_HZ[baseIdx + 1], now + 0.055, 0.12, 1.1, pan * 0.6 + 0.14);
-    this.triggerGlassHarpNote(PENTATONIC_HZ[baseIdx + 2], now + 0.115, 0.11, 1.25, pan * 0.4 - 0.14);
+    this.triggerGlassHarpNote(this.getChordVoicedHz(baseDeg), now, 0.14, 1.05, pan);
+    this.triggerGlassHarpNote(this.getChordVoicedHz(baseDeg + 2), now + 0.055, 0.12, 1.1, pan * 0.6 + 0.14);
+    this.triggerGlassHarpNote(this.getChordVoicedHz(baseDeg + 4), now + 0.115, 0.11, 1.25, pan * 0.4 - 0.14);
   }
 
   /**
@@ -964,13 +1235,12 @@ export class AudioEngine implements IAudioEngine {
     if (!this.ensureContextActive() || !this.ctx || !this.sfxBus) return;
     const now = this.ctx.currentTime;
     const norm = Math.max(0, Math.min(0.999, (arenaX + arenaY * 0.65 + 1.4) / 2.8));
-    const idx = Math.floor(norm * PENTATONIC_HZ.length);
-    const hz = PENTATONIC_HZ[idx];
+    const deg = Math.floor(norm * 8);
+    const hz = this.getChordVoicedHz(deg);
     const amp = Math.max(0.05, Math.min(0.18, 0.12 * intensity));
     this.triggerGlassHarpNote(hz, now, amp, 0.92, Math.max(-0.75, Math.min(0.75, arenaX)));
     if (intensity > 0.7) {
-      // Gentle octave sparkle on tap
-      this.triggerGlassHarpNote(hz * 2, now + 0.055, amp * 0.45, 0.7, arenaX * 0.5);
+      this.triggerGlassHarpNote(this.getChordVoicedHz(deg + 4), now + 0.055, amp * 0.45, 0.7, arenaX * 0.5);
     }
   }
 

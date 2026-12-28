@@ -178,6 +178,28 @@ export const MICRO_SVG_TAP = `
 </svg>
 `;
 
+export const MICRO_SVG_LOOP = `
+<svg class="verb-glyph verb-glyph-loop" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="nbMicroLoop" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#b59dff" />
+      <stop offset="50%" stop-color="#7be8ff" />
+      <stop offset="100%" stop-color="#f5e2c4" />
+    </linearGradient>
+    <radialGradient id="nbMicroBubble" cx="34%" cy="30%" r="66%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92" />
+      <stop offset="45%" stop-color="#7be8ff" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#b59dff" stop-opacity="0.14" />
+    </radialGradient>
+  </defs>
+  <path class="vg-loop-path" d="M18.5 7.5 C25 7.5 29.5 12 29.5 18 C29.5 24 24.8 28.5 18.5 28.5 C12.2 28.5 7.5 24 7.5 18 C7.5 12.6 11.4 8.4 16.6 7.7" stroke="url(#nbMicroLoop)" stroke-width="2" stroke-linecap="round" stroke-dasharray="64" />
+  <g class="vg-bubble-float">
+    <circle cx="18.5" cy="17.5" r="6.4" fill="url(#nbMicroBubble)" stroke="#ffffff" stroke-width="1.25" />
+    <ellipse cx="16.3" cy="15.2" rx="2.1" ry="1.15" transform="rotate(-28 16.3 15.2)" fill="#ffffff" opacity="0.9" />
+  </g>
+</svg>
+`;
+
 const FRAME_SHAPE_PATHS: Record<FrameShape, string> = {
   circle: `
     <circle cx="20" cy="20" r="14.5" stroke-width="1.8"/>
@@ -488,5 +510,30 @@ export const GESTURE_SVG_PEARL = `
   <line x1="124" y1="34" x2="132" y2="34" stroke="#ff94d8" stroke-width="1.6" stroke-linecap="round"/>
   <circle cx="90" cy="34" r="9" fill="url(#nbPearlCore)" stroke="#ffffff" stroke-width="1.2"/>
   <ellipse cx="87" cy="30.5" rx="3" ry="1.8" transform="rotate(-25 87 30.5)" fill="#ffffff" opacity="0.92"/>
+</svg>
+`;
+
+export const GESTURE_SVG_LOOP = `
+<svg class="gesture-diagram-svg" viewBox="0 0 180 68" aria-hidden="true">
+  <defs>
+    <linearGradient id="nbLoopStroke" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#b59dff"/>
+      <stop offset="50%" stop-color="#7be8ff"/>
+      <stop offset="100%" stop-color="#f5e2c4"/>
+    </linearGradient>
+    <radialGradient id="nbBubbleDome" cx="35%" cy="30%" r="68%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.88"/>
+      <stop offset="40%" stop-color="#7be8ff" stop-opacity="0.3"/>
+      <stop offset="78%" stop-color="#ff94d8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#b59dff" stop-opacity="0.1"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="90" cy="49" rx="38" ry="11" fill="none" stroke="url(#nbLoopStroke)" stroke-width="2.1" stroke-dasharray="6 3.5" opacity="0.85"/>
+  <path d="M52 49 C52 38 72 34 90 34 C112 34 128 40 128 49" fill="none" stroke="url(#nbLoopStroke)" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="90" cy="28" r="18.5" fill="url(#nbBubbleDome)" stroke="url(#nbLoopStroke)" stroke-width="1.8"/>
+  <circle cx="84" cy="30" r="3.4" fill="#ff94d8" opacity="0.88"/>
+  <circle cx="96" cy="27" r="2.8" fill="#f5e2c4" opacity="0.9"/>
+  <ellipse cx="83" cy="19.5" rx="6" ry="2.6" transform="rotate(-24 83 19.5)" fill="#ffffff" opacity="0.88"/>
+  <path d="M121 44 L131 48 L124 55" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
 `;
