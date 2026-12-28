@@ -227,6 +227,7 @@ class NewtonBlackWallpaperService : WallpaperService() {
             private var locCathedralFog = -1
             private var locKeyLightColor = -1
             private var locRimLightColor = -1
+            private var locThemeMode = -1
             private var locRipples = -1
 
             fun setVisible(isVisible: Boolean) {
@@ -398,6 +399,13 @@ class NewtonBlackWallpaperService : WallpaperService() {
                 val keyLight = theme.keyLightLinear
                 val rimLight = theme.rimLightLinear
 
+                val themeMode = when (theme.id) {
+                    WallpaperPrefs.THEME_MURANO -> 1
+                    WallpaperPrefs.THEME_KINTSUGI -> 2
+                    WallpaperPrefs.THEME_OBSIDIAN -> 3
+                    else -> 0
+                }
+
                 GLES30.glUseProgram(programId)
                 GLES30.glUniform2f(locResolution, w.toFloat(), h.toFloat())
                 GLES30.glUniform1f(locTime, time)
@@ -414,6 +422,7 @@ class NewtonBlackWallpaperService : WallpaperService() {
                 GLES30.glUniform3f(locCathedralFog, fog[0], fog[1], fog[2])
                 GLES30.glUniform3f(locKeyLightColor, keyLight[0], keyLight[1], keyLight[2])
                 GLES30.glUniform3f(locRimLightColor, rimLight[0], rimLight[1], rimLight[2])
+                GLES30.glUniform1i(locThemeMode, themeMode)
                 GLES30.glUniform4fv(locRipples, MAX_RIPPLES, ripples, 0)
 
                 GLES30.glBindVertexArray(vaoId)
@@ -522,6 +531,7 @@ class NewtonBlackWallpaperService : WallpaperService() {
                 locCathedralFog = GLES30.glGetUniformLocation(programId, "uCathedralFog")
                 locKeyLightColor = GLES30.glGetUniformLocation(programId, "uKeyLightColor")
                 locRimLightColor = GLES30.glGetUniformLocation(programId, "uRimLightColor")
+                locThemeMode = GLES30.glGetUniformLocation(programId, "uThemeMode")
                 locRipples = GLES30.glGetUniformLocation(programId, "uRipples")
 
                 val quadVertices = floatArrayOf(
@@ -629,13 +639,13 @@ class NewtonBlackWallpaperService : WallpaperService() {
 
         private val FRAGMENT_SHADER_ES3 = """
             #version 300 es
-            precision highp float;
+            precision mediump float;
 
             in vec2 vUv;
             out vec4 fragColor;
 
-            uniform vec2 uResolution;
-            uniform float uTime;
+            uniform highp vec2 uResolution;
+            uniform highp float uTime;
             uniform float uPageOffset;
             uniform float uSpectralShift;
             uniform float uSaturationBoost;
@@ -644,11 +654,12 @@ class NewtonBlackWallpaperService : WallpaperService() {
             uniform vec3 uCathedralFog;
             uniform vec3 uKeyLightColor;
             uniform vec3 uRimLightColor;
-            uniform vec4 uRipples[8];
+            uniform int uThemeMode; // 0=Venetian Solar, 1=Borealis Aurora, 2=Monsoon Lanterns, 3=Solar Eclipse
+            uniform highp vec4 uRipples[8];
 
             float hash21(vec2 p) {
-                p = fract(p * vec2(123.34, 456.21));
-                p += dot(p, p + 45.32);
+                p = fract(p * vec2(127.1, 311.7));
+                p += dot(p, p + 34.53);
                 return fract(p.x * p.y);
             }
 
@@ -663,88 +674,196 @@ class NewtonBlackWallpaperService : WallpaperService() {
                 return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
             }
 
+            // Battery-smart 3-octave FBM for silky 30 FPS mobile performance
             float fbm(vec2 p) {
                 float v = 0.0;
-                float amp = 0.52;
+                float amp = 0.54;
                 mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
-                for (int i = 0; i < 4; i++) {
+                for (int i = 0; i < 3; i++) {
                     v += amp * vnoise(p);
-                    p = rot * p * 2.04 + vec2(1.7, -2.3);
+                    p = rot * p * 2.02 + vec2(1.7, -2.3);
                     amp *= 0.5;
                 }
                 return v;
             }
 
             vec2 curlShimmer(vec2 p, float t) {
-                float e = 0.045;
-                vec2 drift = vec2(t * 0.16, -t * 0.13);
-                float n1 = vnoise(p * 3.6 + drift);
-                float n2 = vnoise(p * 3.6 + vec2(e, 0.0) + drift);
-                float n3 = vnoise(p * 3.6 + vec2(0.0, e) + drift);
+                float e = 0.05;
+                vec2 drift = vec2(t * 0.14, -t * 0.11);
+                float n1 = vnoise(p * 3.1 + drift);
+                float n2 = vnoise(p * 3.1 + vec2(e, 0.0) + drift);
+                float n3 = vnoise(p * 3.1 + vec2(0.0, e) + drift);
                 return vec2(n3 - n1, -(n2 - n1)) / e;
             }
 
-            // Physically-based Airy / Newton Thin-Film Optical Interference (Linear HDR RGB)
-            // Exact optical calibration shared with Newton Black WebGL2 game shader
-            vec3 newtonInterferenceColor(float dNm, float cosThetaView, float fresnelSchlick) {
+            // =================================================================
+            // 4 Museum-Grade Living Sky Worlds (Backdrop + Liquid Sky Reflection)
+            //   0: Sunlit Venetian Gold Conservatory (azure-teal to warm dawn)
+            //   1: Emerald-Cyan Borealis Aurora Sanctuary
+            //   2: Indigo Monsoon Lantern Observatory
+            //   3: Astral Solar Eclipse Singularity
+            // =================================================================
+            vec3 sampleWorldAtmosphere(vec2 uvCoord, float t, int mode, float swipeBias) {
+                vec2 s = uvCoord + vec2(swipeBias * 0.08, 0.0);
+                float yGrad = clamp(s.y * 0.5 + 0.5, 0.0, 1.0);
+
+                if (mode == 1) {
+                    // BOREALIS AURORA SANCTUARY
+                    vec3 sky = mix(vec3(0.025, 0.105, 0.175), vec3(0.014, 0.042, 0.115), yGrad);
+                    float w1 = sin(s.x * 2.8 + t * 0.45 + sin(s.y * 2.0 - t * 0.28));
+                    float w2 = cos(s.x * 2.1 - t * 0.36 + sin(s.x * 1.4));
+                    float d1 = (s.y - 0.32 - w1 * 0.16) / 0.24;
+                    float d2 = (s.y + 0.18 - w2 * 0.14) / 0.28;
+                    float c1 = exp(-(d1 * d1));
+                    float c2 = exp(-(d2 * d2));
+                    vec3 aurA = mix(vec3(0.04, 0.58, 0.48), vec3(0.08, 0.44, 0.72), 0.5 + 0.5 * sin(s.x * 2.0 + t * 0.35));
+                    vec3 aurB = vec3(0.28, 0.14, 0.62);
+                    sky += aurA * c1 * 0.55 + aurB * c2 * 0.36;
+                    return sky;
+                }
+
+                if (mode == 2) {
+                    // INDIGO MONSOON LANTERN OBSERVATORY
+                    vec3 sky = mix(vec3(0.065, 0.055, 0.135), vec3(0.018, 0.032, 0.095), yGrad);
+                    float cloud = fbm(s * 1.6 + vec2(t * 0.06, -t * 0.03));
+                    sky += vec3(0.05, 0.07, 0.15) * cloud * 0.65;
+                    // Swaying warm vermilion-amber conservatory lanterns
+                    vec2 l1 = s - vec2(0.46 + sin(t * 0.55) * 0.04, 0.62);
+                    vec2 l2 = s - vec2(-0.52 + cos(t * 0.48) * 0.04, -0.58);
+                    vec2 l3 = s - vec2(-0.38, 0.78 + sin(t * 0.62) * 0.03);
+                    sky += vec3(0.88, 0.36, 0.09) * (
+                        exp(-dot(l1, l1) * 5.2) * 0.52 +
+                        exp(-dot(l2, l2) * 6.0) * 0.42 +
+                        exp(-dot(l3, l3) * 8.0) * 0.34
+                    );
+                    // Subtle angled silver monsoon rain glints
+                    float rainU = s.x * 16.0 + s.y * 4.0;
+                    float rainStreak = pow(max(0.0, sin(rainU + vnoise(vec2(floor(rainU), t * 1.8)) * 6.28)), 22.0);
+                    sky += vec3(0.28, 0.38, 0.58) * rainStreak * 0.10;
+                    return sky;
+                }
+
+                if (mode == 3) {
+                    // SOLAR ECLIPSE SINGULARITY
+                    vec3 sky = mix(vec3(0.008, 0.010, 0.024), vec3(0.002, 0.003, 0.010), yGrad);
+                    // Blazing white-gold & diamond Solar Eclipse Corona rising behind upper frame
+                    vec2 ec = s - vec2(0.0, 0.68);
+                    float ecR = length(ec);
+                    float er1 = (ecR - 0.36) / 0.055;
+                    float er2 = (ecR - 0.36) / 0.26;
+                    float coronaRing = exp(-(er1 * er1));
+                    float coronaGlow = exp(-(er2 * er2)) * 0.32;
+                    float ecRays = 0.78 + 0.22 * sin(atan(ec.y, ec.x) * 14.0 + t * 0.45);
+                    vec3 eclipseCol = mix(vec3(0.92, 0.78, 0.52), vec3(0.95, 0.97, 1.0), 0.55);
+                    sky += eclipseCol * (coronaRing * 0.85 + coronaGlow) * ecRays;
+                    // Subtle amethyst-silver starlight nebula band
+                    float neb = fbm(s * 2.1 + vec2(t * 0.03, 0.0));
+                    sky += vec3(0.08, 0.06, 0.16) * smoothstep(0.42, 0.85, neb) * 0.55;
+                    return sky;
+                }
+
+                // MODE 0: SUNLIT VENETIAN GOLD CONSERVATORY (Radiant Mediterranean dawn!)
+                vec3 sky = mix(vec3(0.42, 0.30, 0.18), vec3(0.045, 0.165, 0.265), smoothstep(0.0, 0.92, yGrad));
+                // Warm Mediterranean sun glow + subtle diagonal cathedral sunbeam shafts
+                vec2 sunPos = s - vec2(-0.34, 0.74);
+                sky += vec3(0.76, 0.54, 0.24) * exp(-dot(sunPos, sunPos) * 1.45) * 0.48;
+                float rayPhase = (s.x * 0.82 - s.y * 0.42) * 3.8 + t * 0.14;
+                float sunShaft = pow(max(0.0, 0.5 + 0.5 * sin(rayPhase)), 3.0) * smoothstep(-0.85, 0.85, s.y);
+                sky += vec3(0.68, 0.54, 0.30) * sunShaft * 0.16;
+                // Soft sunlit golden bokeh clouds
+                float mist = fbm(s * 1.35 + vec2(t * 0.035, -t * 0.02));
+                sky += vec3(0.32, 0.24, 0.14) * smoothstep(0.45, 0.85, mist) * 0.24;
+                return sky;
+            }
+
+            // Soft Gaussian-feathered conservatory skylight reflection on the wet liquid dome
+            vec3 sampleLiquidSkylight(vec3 R, float t, int mode, float swipeBias) {
+                vec2 skyUv = R.xy / (max(0.18, R.z) + 0.32);
+                vec3 worldEnv = sampleWorldAtmosphere(skyUv * 0.85, t, mode, swipeBias);
+
+                // Softly feathered dual Fresnel conservatory skylight softboxes (ZERO hard stickers!)
+                vec2 p1 = skyUv - vec2(-0.26, 0.36);
+                vec2 r1 = vec2(p1.x * 0.88 - p1.y * 0.47, p1.x * 0.47 + p1.y * 0.88);
+                float win1 = exp(-(r1.x * r1.x * 5.2 + r1.y * r1.y * 24.0));
+                float halo1 = exp(-(r1.x * r1.x * 2.2 + r1.y * r1.y * 9.0)) * 0.26;
+                float mullion1 = 0.58 + 0.42 * smoothstep(0.012, 0.060, abs(r1.x - 0.16)) *
+                                               smoothstep(0.012, 0.060, abs(r1.x + 0.16));
+
+                vec2 p2 = skyUv - vec2(0.36, -0.32);
+                vec2 r2 = vec2(p2.x * 0.84 + p2.y * 0.54, -p2.x * 0.54 + p2.y * 0.84);
+                float win2 = exp(-(r2.x * r2.x * 7.8 + r2.y * r2.y * 32.0));
+
+                vec3 warmWin = mix(vec3(0.95, 0.94, 0.90), uKeyLightColor, 0.38);
+                vec3 coolWin = mix(vec3(0.64, 0.82, 0.98), uRimLightColor, 0.35);
+
+                return worldEnv * 0.65 + warmWin * (win1 * 1.05 + halo1) * mullion1 + coolWin * win2 * 0.62;
+            }
+
+            // Museum-grade Pearlescent Thin-Film Optical Interference (Linear HDR, ACES-calibrated)
+            // Zero loud neon RGB — silky champagne-gold, smoked amethyst, opalescent aqua & pearl-silver!
+            vec3 pearlescentFilmColor(float dNm, float cosThetaView, float fresnel, float activity) {
                 float nFilm = 1.333;
                 float sin2Theta = max(0.0, 1.0 - cosThetaView * cosThetaView);
-                float cosThetaT = sqrt(max(0.08, 1.0 - sin2Theta / (nFilm * nFilm)));
-
+                float cosThetaT = sqrt(max(0.10, 1.0 - sin2Theta / (nFilm * nFilm)));
                 float opd = 2.0 * nFilm * max(0.0, dNm) * cosThetaT + uSpectralShift;
 
-                vec3 lambda = vec3(632.0, 535.0, 456.0);
-                vec3 phase = (3.14159265 * opd) / lambda;
-                vec3 s = sin(phase);
+                vec3 lambda = vec3(628.0, 532.0, 452.0);
+                vec3 s = sin((3.14159265 * opd) / lambda);
                 vec3 airy = s * s;
 
-                vec3 cObsidian    = vec3(0.0045, 0.0032, 0.0115);
-                vec3 cBlack       = vec3(0.0012, 0.0006, 0.0032);
-                vec3 cSilverLow   = vec3(0.24, 0.31, 0.44);
-                vec3 cSilverHigh  = vec3(0.42, 0.48, 0.56);
-                vec3 cAmberGold   = vec3(0.86, 0.38, 0.038);
-                vec3 cMoltenGold  = vec3(0.98, 0.60, 0.115);
-                vec3 cMagenta     = vec3(0.68, 0.036, 0.46);
-                vec3 cRoyalViolet = vec3(0.27, 0.042, 0.88);
-                vec3 cEmerald     = vec3(0.010, 0.36, 0.23);
-                vec3 cSapphire    = vec3(0.005, 0.19, 0.24);
+                float primaryFringe = 0.5 + 0.5 * cos(opd * 0.021);
+                float gossamerFilament = pow(max(0.0, 0.5 + 0.5 * cos(opd * 0.070)), 6.5);
+
+                vec3 cObsidian      = vec3(0.005, 0.008, 0.016);
+                vec3 cBlack         = vec3(0.0005, 0.0005, 0.0014);
+                vec3 cMercuryLow    = vec3(0.18, 0.22, 0.28);
+                vec3 cPearlSilver   = vec3(0.48, 0.53, 0.60);
+                vec3 cChampagneLow  = vec3(0.64, 0.46, 0.20);
+                vec3 cChampagneSilk = vec3(0.90, 0.72, 0.38);
+                vec3 cSmokedPlum    = vec3(0.38, 0.14, 0.42);
+                vec3 cRoyalAmethyst = vec3(0.22, 0.15, 0.54);
+                vec3 cOpalescentAq  = vec3(0.06, 0.32, 0.38);
+                vec3 cSlateSapphire = vec3(0.025, 0.12, 0.26);
 
                 vec3 band = cBlack;
                 if (dNm < 20.0) {
-                    band = mix(cBlack, cSilverLow * 0.25, smoothstep(12.0, 20.0, dNm));
-                } else if (dNm < 160.0) {
-                    float t = smoothstep(20.0, 160.0, dNm);
-                    band = mix(cSilverLow, cSilverHigh, smoothstep(0.0, 0.72, t));
-                    band = mix(band, cAmberGold * 0.85, smoothstep(0.76, 1.0, t));
-                } else if (dNm < 320.0) {
-                    float t = smoothstep(160.0, 320.0, dNm);
-                    vec3 goldCurve = mix(cAmberGold, cMoltenGold, sin(t * 3.14159265) * 0.85);
-                    band = mix(goldCurve, cMagenta, smoothstep(0.68, 1.0, t));
-                } else if (dNm < 460.0) {
-                    float t = smoothstep(320.0, 460.0, dNm);
-                    vec3 magVio = mix(cMagenta, cRoyalViolet, smoothstep(0.22, 0.78, t));
-                    band = mix(magVio, cEmerald, smoothstep(0.78, 1.0, t));
+                    band = mix(cBlack, cMercuryLow * 0.22, smoothstep(12.0, 20.0, dNm));
+                } else if (dNm < 150.0) {
+                    float t = smoothstep(20.0, 150.0, dNm);
+                    band = mix(cMercuryLow, cPearlSilver, smoothstep(0.0, 0.68, t));
+                    band = mix(band, cChampagneLow * 0.90, smoothstep(0.72, 1.0, t));
+                } else if (dNm < 310.0) {
+                    float t = smoothstep(150.0, 310.0, dNm);
+                    vec3 champ = mix(cChampagneLow, cChampagneSilk, sin(t * 3.14159265) * 0.85);
+                    band = mix(champ, cSmokedPlum, smoothstep(0.68, 1.0, t));
+                } else if (dNm < 455.0) {
+                    float t = smoothstep(310.0, 455.0, dNm);
+                    vec3 ame = mix(cSmokedPlum, cRoyalAmethyst, smoothstep(0.18, 0.76, t));
+                    band = mix(ame, cOpalescentAq, smoothstep(0.74, 1.0, t));
                 } else {
-                    float t = smoothstep(460.0, 660.0, dNm);
-                    band = mix(cEmerald, cSapphire, t);
+                    float t = smoothstep(455.0, 660.0, dNm);
+                    band = mix(cOpalescentAq, cSlateSapphire, t);
                 }
 
-                float airyLuma = dot(airy, vec3(0.299, 0.587, 0.114));
-                float fringeMod = 0.38 + 0.62 * smoothstep(0.08, 0.92, airyLuma);
-                vec3 tintedAiry = band * (0.62 + 0.52 * airy);
+                float fringeDepth = mix(0.36, 0.84, clamp(activity * 0.75 + fresnel * 0.55, 0.0, 1.0));
+                float fringeEnv = (1.0 - fringeDepth) + fringeDepth * smoothstep(0.05, 0.95, primaryFringe);
+                vec3 pearlAiry = mix(vec3(dot(airy, vec3(0.30, 0.59, 0.11))), airy, 0.74);
+                vec3 spectral = mix(band, band * (0.46 + 0.96 * pearlAiry), 0.28 + activity * 0.20) * fringeEnv;
 
-                float darkroomReflect = clamp(0.44 + fresnelSchlick * 1.12, 0.44, 1.12);
-                vec3 jewel = mix(cObsidian, tintedAiry * fringeMod, darkroomReflect);
+                // Gossamer pearl-white optical silk filaments along constructive crests
+                spectral += mix(vec3(0.76, 0.82, 0.90), cChampagneSilk, 0.30) * gossamerFilament * (0.18 + activity * 0.32) * smoothstep(24.0, 90.0, dNm);
 
-                float newtonCut = smoothstep(10.0, 24.0, dNm);
+                float filmReflect = clamp(0.36 + fresnel * 1.05 + activity * 0.30, 0.36, 1.06);
+                vec3 jewel = mix(cObsidian, spectral, filmReflect);
+
+                float newtonCut = smoothstep(10.0, 23.0, dNm);
                 jewel = mix(cBlack, jewel, newtonCut);
 
                 float luma = dot(jewel, vec3(0.299, 0.587, 0.114));
-                jewel = mix(vec3(luma), jewel, uSaturationBoost * 1.12);
+                jewel = mix(vec3(luma), jewel, clamp(uSaturationBoost * (0.82 + activity * 0.22), 0.78, 1.12));
                 return max(vec3(0.0), jewel);
             }
 
-            // Narkowicz ACES Filmic Tone Mapping
             vec3 acesFilmic(vec3 x) {
                 const float a = 2.51;
                 const float b = 0.03;
@@ -758,17 +877,17 @@ class NewtonBlackWallpaperService : WallpaperService() {
                 float minDim = min(uResolution.x, uResolution.y);
                 vec2 pScreen = (gl_FragCoord.xy - 0.5 * uResolution) / (0.5 * minDim);
 
-                // Subtle home-screen page swipe parallax shift
+                // Smooth home-screen page swipe 3D parallax shift
                 float swipeBias = (uPageOffset - 0.5) * 2.0;
-                vec2 p = pScreen + vec2(swipeBias * 0.12, 0.0);
-
+                vec2 p = pScreen + vec2(swipeBias * 0.11, 0.0);
                 float r = length(p);
-                float ringInner = 0.79;
+
+                float ringInner = 0.80;
                 float ringOuter = 0.915;
                 float ringMid = 0.5 * (ringInner + ringOuter);
                 float ringHalf = 0.5 * (ringOuter - ringInner);
 
-                // Evaluate all 8 multi-touch Marangoni rainbow shockwave ripples
+                // Evaluate all 8 multi-touch Marangoni capillary wave ripples
                 float rippleHeight = 0.0;
                 float rippleThinNm = 0.0;
                 float rippleMarangoni = 0.0;
@@ -782,165 +901,168 @@ class NewtonBlackWallpaperService : WallpaperService() {
 
                     vec2 delta = pScreen - rip.xy;
                     float d = length(delta) + 0.0001;
-                    float waveR = age * 0.58;
-                    float decay = exp(-age * 0.92) * rip.w;
+                    float waveR = age * 0.56;
+                    float decay = exp(-age * 0.88) * rip.w;
 
-                    // Leading Marangoni capillary ring (avoid pow(negative, 2.0) UB in GLSL ES 3.00!)
-                    float ringWidth = 0.065 + age * 0.035;
+                    float ringWidth = 0.068 + age * 0.034;
                     float dr = (d - waveR) / ringWidth;
                     float ringEnv = exp(-(dr * dr)) * decay;
-                    float osc = sin((d - waveR) * 34.0 - age * 8.0);
+                    float osc = sin((d - waveR) * 32.0 - age * 7.5);
                     float wave = ringEnv * (0.65 + 0.35 * osc);
 
-                    // Transient Newton Black thinning pocket right behind tap epicenter
-                    float centerPocket = exp(-d * d * 24.0) * exp(-age * 1.65) * rip.w;
+                    // Transient smooth dark-mirror Newton Black dimple right at touch epicenter
+                    float centerPocket = exp(-d * d * 24.0) * exp(-age * 1.60) * rip.w;
 
-                    rippleHeight += wave * 0.32;
-                    rippleThinNm += wave * 185.0 - centerPocket * 240.0;
+                    rippleHeight += wave * 0.36;
+                    rippleThinNm += wave * 180.0 - centerPocket * 225.0;
                     rippleMarangoni += ringEnv * 0.85;
-                    rippleGrad += (delta / d) * (-((d - waveR) / (ringWidth * ringWidth)) * wave * 0.085);
+                    rippleGrad += (delta / d) * (-((d - waveR) / (ringWidth * ringWidth)) * wave * 0.095);
                 }
 
-                // Organic domain-warped soap-film thickness field (10nm .. 590nm)
-                vec2 flowP = p * 1.15 + vec2(uTime * 0.075 + swipeBias * 0.32, -uTime * 0.055);
+                // Serene domain-warped laminar soap-film flow
+                vec2 flowP = p * 1.05 + vec2(uTime * 0.065 + swipeBias * 0.28, -uTime * 0.048);
                 vec2 warp = vec2(
                     fbm(flowP + vec2(1.4, 2.1)),
                     fbm(flowP + vec2(-2.7, 0.9))
                 ) - 0.5;
 
-                float baseField = fbm(p * 1.45 + warp * 1.65 + vec2(0.0, uTime * 0.045));
-                vec2 curl = curlShimmer(p * 1.75 + warp * 0.65, uTime);
+                float baseField = fbm(p * 1.25 + warp * 1.45 + vec2(0.0, uTime * 0.040));
+                vec2 curl = curlShimmer(p * 1.55 + warp * 0.55, uTime);
                 float swirl = curl.x * 0.72 + curl.y * 0.68;
 
-                // Gravity drainage gradient + meniscus thickening near copper bezel + living ripples
-                float radialDrain = smoothstep(0.05, 0.82, r) * 145.0;
+                float radialMeniscus = smoothstep(0.18, 0.84, r) * 165.0;
                 float thickNm = clamp(
-                    62.0 + baseField * 460.0 + radialDrain * 0.45 + swirl * 28.0 + rippleThinNm,
+                    115.0 + baseField * 410.0 + radialMeniscus * 0.52 + swirl * 24.0 + rippleThinNm,
                     6.0,
                     650.0
                 );
 
-                // Subtle wandering ephemeral Newton Black (<20nm) obsidian pocket inside the ring
+                // Subtle wandering ephemeral Newton Black (<20nm) dark-mirror pocket
                 vec2 voidCenter = vec2(
-                    0.26 * sin(uTime * 0.27 + swipeBias * 0.8),
-                    0.22 * cos(uTime * 0.21)
+                    0.24 * sin(uTime * 0.24 + swipeBias * 0.7),
+                    0.20 * cos(uTime * 0.19)
                 );
                 float voidDist = length(p - voidCenter);
-                float voidBreath = 0.5 + 0.5 * sin(uTime * 0.42);
-                float voidRadius = 0.08 + 0.065 * voidBreath;
-                float pocketDip = exp(-pow(voidDist / max(0.05, voidRadius), 2.2)) * 210.0 * voidBreath;
+                float voidBreath = 0.5 + 0.5 * sin(uTime * 0.38);
+                float voidRadius = 0.075 + 0.055 * voidBreath;
+                float vd = voidDist / max(0.05, voidRadius);
+                float pocketDip = exp(-(vd * vd)) * 205.0 * voidBreath;
                 thickNm = max(4.0, thickNm - pocketDip);
 
-                // Virtual 3D liquid normal & studio viewing vector tilted slightly by swipe offset
+                // Taut 3D curved liquid-lens dome normal + live capillary ripple slope
+                vec2 domeTilt = p * (0.44 * smoothstep(0.04, ringInner, r));
                 vec3 N = normalize(vec3(
-                    curl.x * 0.085 + rippleGrad.x * 0.45 + warp.x * 0.14,
-                    curl.y * 0.085 + rippleGrad.y * 0.45 + warp.y * 0.14,
+                    domeTilt.x + curl.x * 0.08 + rippleGrad.x * 0.62 + warp.x * 0.12,
+                    domeTilt.y + curl.y * 0.08 + rippleGrad.y * 0.62 + warp.y * 0.12,
                     1.0
                 ));
-                vec3 V = normalize(vec3(-p.x * 0.26 - swipeBias * 0.18, -p.y * 0.26, 1.0));
-                float NdotV = clamp(dot(N, V), 0.10, 1.0);
-                float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 4.0);
+                vec3 V = normalize(vec3(-p.x * 0.24 - swipeBias * 0.16, -p.y * 0.24, 1.0));
+                float NdotV = clamp(dot(N, V), 0.08, 1.0);
+                float fresnel = 0.055 + 0.945 * pow(max(0.0, 1.0 - NdotV), 2.9);
 
-                // Core Airy / Newton thin-film color inside the central meniscus aperture
-                vec3 filmCol = newtonInterferenceColor(thickNm, NdotV, fresnel);
+                float activity = clamp(abs(rippleHeight) * 2.2 + rippleMarangoni * 1.1 + length(rippleGrad) * 0.65, 0.0, 1.0);
 
-                // Sculptural capillary shading + 68nm interferometer contour lines
-                float waveShade = clamp(0.86 + rippleHeight * 0.65 + (baseField - 0.5) * 0.28, 0.58, 1.24);
+                // Core museum-grade pearlescent optical interference
+                vec3 filmCol = pearlescentFilmColor(thickNm, NdotV, fresnel, activity);
+                float waveShade = clamp(0.86 + rippleHeight * 0.68 + (baseField - 0.5) * 0.24, 0.58, 1.24);
                 filmCol *= waveShade;
 
-                float contourPhase = abs(fract(thickNm / 68.0 + 0.5) - 0.5) * 2.0;
-                float contourLine = 1.0 - smoothstep(0.0, 0.075, contourPhase);
-                filmCol += filmCol * contourLine * 0.24 * smoothstep(24.0, 82.0, thickNm);
+                // Subtle smooth pearl-silver meniscus shimmer along natural <20nm pockets
+                float edgeOfVoid = smoothstep(8.0, 19.0, thickNm) * (1.0 - smoothstep(19.0, 38.0, thickNm));
+                filmCol += vec3(0.55, 0.64, 0.84) * edgeOfVoid * 0.34;
 
-                // Subtle silver-violet Taylor-Culick shimmer along natural <22nm Newton Black boundaries
-                float edgeOfVoid = smoothstep(8.0, 20.0, thickNm) * (1.0 - smoothstep(20.0, 42.0, thickNm));
-                float tcPulse = 0.65 + 0.35 * sin(uTime * 5.0 + atan(p.y, p.x) * 10.0);
-                filmCol += vec3(0.45, 0.36, 0.78) * edgeOfVoid * 0.35 * tcPulse;
-
-                // Pearlescent Marangoni shockwave rainbow shimmer on touch
-                vec3 pearlJewel = vec3(
-                    0.50 + 0.50 * sin(uTime * 3.0 + p.x * 6.0),
-                    0.24 + 0.45 * sin(uTime * 3.0 + p.y * 6.0 + 2.094),
-                    0.56 + 0.44 * sin(uTime * 3.0 - p.x * 6.0 + 4.188)
+                // Explosive pearlescent Marangoni shimmer on touch ripples
+                vec3 pearlGlow = vec3(
+                    0.64 + 0.30 * sin(uTime * 2.8 + p.x * 5.5),
+                    0.56 + 0.30 * sin(uTime * 2.8 + p.y * 5.5 + 2.094),
+                    0.70 + 0.26 * sin(uTime * 2.8 - p.x * 5.5 + 4.188)
                 );
-                filmCol += pearlJewel * clamp(rippleMarangoni, 0.0, 1.2) * 0.28;
+                filmCol += pearlGlow * clamp(rippleMarangoni, 0.0, 1.2) * 0.26;
 
-                // Dual studio specular reflections
-                vec3 L1 = normalize(vec3(0.55, 0.72, 0.95));
-                vec3 L2 = normalize(vec3(-0.68, -0.42, 0.72));
-                vec3 H1 = normalize(L1 + V);
-                vec3 H2 = normalize(L2 + V);
-                float spec1 = pow(max(dot(N, H1), 0.0), 96.0);
-                float spec2 = pow(max(dot(N, H2), 0.0), 48.0);
-                vec3 studioSpec = uKeyLightColor * spec1 * 0.55 + uRimLightColor * spec2 * 0.32;
-                vec3 envReflect = mix(uRimLightColor * 0.14, uKeyLightColor * 0.20, 0.5 + 0.5 * N.x) * fresnel;
+                // Act-matched living sky & soft Gaussian conservatory skylight reflection
+                vec3 R = reflect(-V, N);
+                vec3 skyRefl = sampleLiquidSkylight(R, uTime, uThemeMode, swipeBias);
+                vec3 reflTint = mix(vec3(1.0), normalize(filmCol + vec3(0.58)), 0.14);
+                vec3 glassReflect = skyRefl * reflTint * (fresnel * 1.32 + activity * 0.16);
 
-                float innerLipGlow = smoothstep(ringInner - 0.09, ringInner, r);
-                vec3 filmFinal = filmCol + studioSpec + envReflect + uBezelColor * innerLipGlow * 0.16;
+                // Pinpoint wet-glass speculars
+                vec3 L1 = normalize(vec3(0.48, 0.68, 0.95));
+                vec3 L2 = normalize(vec3(-0.62, -0.38, 0.75));
+                float spec1 = pow(max(dot(N, normalize(L1 + V)), 0.0), 190.0);
+                float spec2 = pow(max(dot(N, normalize(L2 + V)), 0.0), 110.0);
+                vec3 studioSpec = uKeyLightColor * spec1 * 0.88 + uRimLightColor * spec2 * 0.42;
 
-                // Discipline HDR peak so obsidian darkroom contrast stays jewel-rich
+                // Glossy wet inner-bezel meniscus highlight where liquid clings to ring
+                float lipDist = (r - (ringInner - 0.012)) / 0.018;
+                float wetLip = exp(-(lipDist * lipDist));
+                vec3 filmFinal = filmCol + glassReflect + studioSpec +
+                    mix(vec3(0.92, 0.95, 1.0), uKeyLightColor, 0.35) * wetLip * 0.34;
+
+                // Discipline HDR peak
                 float maxComp = max(filmFinal.r, max(filmFinal.g, filmFinal.b));
-                if (maxComp > 1.18) {
-                    filmFinal *= (1.18 / maxComp);
+                if (maxComp > 1.22) {
+                    filmFinal *= (1.22 / maxComp);
                 }
 
-                // Deep Obsidian Cathedral Darkroom background outside the copper bezel
-                float basaltGrain = vnoise(pScreen * 18.0) * 0.55 + vnoise(pScreen * 42.0) * 0.45;
-                float radialVig = exp(-dot(p, p) * 0.46);
-                vec3 darkroom = uCathedralFog * (0.48 + 0.85 * radialVig) * (0.86 + 0.26 * basaltGrain);
+                // =============================================================
+                // Full-Screen Living World Atmosphere Outside the Optical Ring
+                // (ZERO dead black void — radiant Venetian dawn / Aurora /
+                //  Monsoon lanterns / Eclipse Corona with gentle edge vignette!)
+                // =============================================================
+                vec2 skyScreen = (gl_FragCoord.xy / uResolution) * 2.0 - 1.0;
+                vec3 worldBg = sampleWorldAtmosphere(skyScreen, uTime, uThemeMode, swipeBias);
 
-                // Refracted thin-film caustics glowing softly onto the cathedral stone outside the bezel!
-                float causticFalloff = exp(-max(0.0, r - ringOuter) * 2.15);
-                float causticWeb = pow(smoothstep(0.32, 0.88, fbm(p * 2.4 - warp * 1.1 + vec2(0.0, uTime * 0.06))), 2.2);
-                vec3 outerCaustic = newtonInterferenceColor(thickNm * 0.88 + 45.0, 0.72, 0.35);
-                darkroom += outerCaustic * causticFalloff * (0.14 + 0.26 * causticWeb);
-                darkroom += pearlJewel * clamp(rippleMarangoni, 0.0, 1.0) * 0.14;
+                // Whisper-soft pearlescent refraction halo hugging right outside the bezel
+                float haloMask = exp(-max(0.0, r - ringOuter) * 3.8);
+                vec3 rimCaustic = pearlescentFilmColor(thickNm * 0.85 + 40.0, 0.72, 0.38, activity);
+                worldBg += rimCaustic * haloMask * 0.16;
+                worldBg += pearlGlow * clamp(rippleMarangoni, 0.0, 1.0) * haloMask * 0.12;
 
-                // Soft darkroom contact shadow cast around the copper bezel
-                float bs = max(0.0, r - ringOuter) / 0.075;
+                // Soft grounded contact shadow around the outer machined optical ring
+                float bs = max(0.0, r - ringOuter) / 0.070;
                 float bezelShadow = exp(-(bs * bs));
-                darkroom *= (1.0 - 0.58 * bezelShadow);
+                worldBg *= (1.0 - 0.52 * bezelShadow);
 
-                // Sculpted Hammered-Copper Circular Bezel Ring (matching Atelier Theme material)
+                // Sculpted Machined Optical Aperture Bezel Ring (satin gold / silver / bronze / obsidian)
                 float bezelDist = abs(r - ringMid) / ringHalf;
                 float bezelMask = 1.0 - smoothstep(0.92, 1.06, bezelDist);
 
                 float ang = atan(p.y, p.x);
-                float hammerDimple = fbm(vec2(ang * 14.0, r * 38.0)) - 0.5;
-                float brushedMicro = vnoise(vec2(ang * 48.0, r * 120.0)) - 0.5;
+                float brushedMicro = vnoise(vec2(ang * 56.0, r * 140.0)) - 0.5;
                 float torusProfile = sqrt(max(0.0, 1.0 - min(1.0, bezelDist * bezelDist)));
                 float torusSlope = clamp((r - ringMid) / ringHalf, -1.0, 1.0);
                 vec2 radialDir = p / max(0.0001, r);
 
                 vec3 bezelN = normalize(vec3(
-                    radialDir * (torusSlope * 0.85 + hammerDimple * 0.16),
-                    max(0.18, torusProfile) + brushedMicro * 0.05
+                    radialDir * (torusSlope * 0.88),
+                    max(0.20, torusProfile) + brushedMicro * 0.04
                 ));
                 float bDiff1 = max(dot(bezelN, L1), 0.0);
                 float bDiff2 = max(dot(bezelN, L2), 0.0);
-                float bSpec1 = pow(max(dot(bezelN, normalize(L1 + V)), 0.0), 64.0);
-                float bSpec2 = pow(max(dot(bezelN, normalize(L2 + V)), 0.0), 28.0);
+                float bSpec1 = pow(max(dot(bezelN, normalize(L1 + V)), 0.0), 86.0);
+                float bSpec2 = pow(max(dot(bezelN, normalize(L2 + V)), 0.0), 38.0);
 
-                // Fine engraved alchemical tick glints around the bezel
-                float tick = pow(max(0.0, cos(ang * 24.0)), 18.0) * smoothstep(0.2, 0.75, torusProfile);
-                vec3 bezelCol = uBezelEmissive * 0.55
-                    + uBezelColor * (0.24 + 0.76 * bDiff1 + 0.34 * bDiff2)
-                    + mix(uBezelColor, uKeyLightColor, 0.65) * bSpec1 * 0.92
-                    + mix(uBezelColor, uRimLightColor, 0.55) * bSpec2 * 0.46
-                    + uKeyLightColor * tick * 0.14;
-                bezelCol *= (0.90 + 0.18 * hammerDimple);
+                // Precision Leica vernier micrometer graduation ticks on the machined bezel
+                float tick = pow(max(0.0, cos(ang * 36.0)), 22.0) * smoothstep(0.25, 0.78, torusProfile);
+                vec3 bezelCol = uBezelEmissive * 0.32
+                    + uBezelColor * (0.28 + 0.74 * bDiff1 + 0.34 * bDiff2)
+                    + mix(uBezelColor, uKeyLightColor, 0.68) * bSpec1 * 0.96
+                    + mix(uBezelColor, uRimLightColor, 0.50) * bSpec2 * 0.44
+                    + uKeyLightColor * tick * 0.16;
 
-                // Composite: darkroom exterior -> central thin-film meniscus -> hammered metallic bezel
-                float insideAperture = 1.0 - smoothstep(ringInner - 0.008, ringInner + 0.012, r);
-                vec3 sceneLinear = mix(darkroom, filmFinal, insideAperture);
+                // Composite: radiant sky world -> translucent liquid crystal dome -> machined bezel
+                float insideAperture = 1.0 - smoothstep(ringInner - 0.008, ringInner + 0.010, r);
+                // Let 14% of the living world sky peek subtly through the calm crystal center for depth!
+                vec3 glassComposite = mix(worldBg * 0.45, filmFinal, 0.84 + fresnel * 0.14);
+                vec3 sceneLinear = mix(worldBg, glassComposite, insideAperture);
                 sceneLinear = mix(sceneLinear, bezelCol, bezelMask);
 
-                // Gentle screen-edge vignette for clean home-screen icon legibility
-                float edgeVig = 1.0 - smoothstep(0.85, 2.25, length(pScreen));
-                sceneLinear *= mix(0.66, 1.0, edgeVig);
+                // Soft perimeter vignette for effortless Android home-screen icon legibility
+                float edgeVig = 1.0 - smoothstep(0.95, 2.35, length(pScreen));
+                sceneLinear *= mix(0.72, 1.0, edgeVig);
 
                 // ACES Filmic Tone Map + Linear -> sRGB gamma encode
-                vec3 mapped = acesFilmic(sceneLinear * 1.12);
+                vec3 mapped = acesFilmic(sceneLinear * 1.08);
                 vec3 srgb = pow(max(mapped, vec3(0.0)), vec3(1.0 / 2.2));
                 fragColor = vec4(srgb, 1.0);
             }

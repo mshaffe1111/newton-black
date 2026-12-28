@@ -601,30 +601,50 @@ def make_curved_leg(p0, p1, p2, p3, r_start=0.075, r_mid=0.055, r_tip=0.015, ste
 
 
 # =============================================================================
-# Architectural Chamber Molding Profile (inner edge flush at r = 1.0)
+# Machined Optical Aperture Molding Profile (inner edge flush at r = 1.0)
+# Leica / Zeiss optical barrel aesthetic: crisp multi-bevels, titanium baffle
+# channel, raised champagne-bronze micrometer collar, and platinum meniscus lip.
 # =============================================================================
 
 CHAMBER_MOLDING = [
-    (0.992, -0.058),  # inner underside bevel
-    (1.028, -0.095),  # flat underside base
-    (1.132, -0.095),  # underside chamfer
-    (1.158, -0.058),  # flared skirt flange
-    (1.150,  0.012),  # outer vertical wall top
-    (1.125,  0.052),  # outer bevel shoulder
-    (1.092,  0.074),  # outer crest peak
-    (1.072,  0.056),  # decorative filigree channel dip
-    (1.048,  0.068),  # raised crown ridge
-    (1.015,  0.048),  # inner chamfer bevel up
-    (0.995,  0.014),  # sharp inner optical rim
-    (0.985, -0.020),  # subtle inner meniscus catch lip
+    (0.992, -0.056),  # inner underside bevel
+    (1.022, -0.086),  # underside seating transition
+    (1.040, -0.094),  # flat underside seating flange
+    (1.126, -0.094),  # underside outer flange
+    (1.148, -0.082),  # rounded bottom-outer bevel A (kills dark 1px silhouette seam!)
+    (1.162, -0.058),  # rounded bottom-outer bevel B
+    (1.166, -0.022),  # machined outer barrel lower
+    (1.160,  0.016),  # precision cylindrical outer barrel upper
+    (1.148,  0.038),  # smooth upper-outer bevel A
+    (1.132,  0.056),  # smooth upper-outer bevel B
+    (1.098,  0.072),  # micrometer graduation shoulder
+    (1.074,  0.054),  # recessed vernier groove
+    (1.050,  0.068),  # inner optical retaining crown
+    (1.018,  0.048),  # stepped inner chamfer
+    (0.996,  0.014),  # razor-clean inner optical lip
+    (0.986, -0.018),  # subtle inner meniscus catch bevel
 ]
 
 # CW offset profile for make_polygon_sweep (which sweeps outward with [a, b, d])
 CHAMBER_OFFSET_MOLDING = [(r - 1.0, y) for (r, y) in reversed(CHAMBER_MOLDING)]
 
 
+def add_micrometer_ticks(builder: MeshBuilder, count: int, radius: float, y: float,
+                         tick_len=0.030, tick_w=0.0085, tick_h=0.010, angle_offset=0.0, y_fn=None):
+    """Precision radial micrometer graduation hash marks around optical aperture."""
+    for i in range(count):
+        ang = angle_offset + (i / count) * 2.0 * math.pi
+        is_major = (i % 4 == 0)
+        tl = tick_len * (1.42 if is_major else 0.92)
+        tw = tick_w * (1.35 if is_major else 0.85)
+        yy = y + (y_fn(ang) if y_fn else 0.0)
+        p, idx, uv = make_beveled_bar(length=tl, width=tw, height=tick_h, bevel=0.0025)
+        p = transform_pts(p, rot=rot_y(-ang), translate=[math.cos(ang) * radius, yy, math.sin(ang) * radius])
+        builder.add_mesh(p, idx, uv, flat=True)
+
+
 def add_rivets(builder: MeshBuilder, count: int, radius: float, y: float,
-               rivet_r=0.022, rivet_h=0.024, angle_offset=0.0, y_fn=None):
+               rivet_r=0.018, rivet_h=0.018, angle_offset=0.0, y_fn=None):
     for i in range(count):
         ang = angle_offset + (i / count) * 2.0 * math.pi
         yy = y + (y_fn(ang) if y_fn else 0.0)
@@ -633,61 +653,70 @@ def add_rivets(builder: MeshBuilder, count: int, radius: float, y: float,
         builder.add_mesh(p, idx, uv, flat=True)
 
 
-def add_cardinal_brackets(bezel_b: MeshBuilder, brass_b: MeshBuilder, count=4,
-                          radius=1.13, angle_offset=0.0, y_fn=None):
+def add_cardinal_brackets(bezel_b: MeshBuilder, trim_b: MeshBuilder, count=4,
+                          radius=1.145, angle_offset=0.0, y_fn=None):
+    """Precision machined glass-lens retention clamps with recessed hex micrometer screws."""
     for i in range(count):
         ang = angle_offset + (i / count) * 2.0 * math.pi
+        ca, sa = math.cos(ang), math.sin(ang)
         yy = y_fn(ang) if y_fn else 0.0
-        # Sculpted bracket lug
-        p, idx, uv = make_beveled_bar(length=0.14, width=0.15, height=0.11, bevel=0.022, taper=0.15)
-        p = transform_pts(p, rot=rot_y(-ang), translate=[math.cos(ang) * radius, yy - 0.005, math.sin(ang) * radius])
+        # Sculpted optical lens clamp saddle
+        p, idx, uv = make_beveled_bar(length=0.14, width=0.145, height=0.095, bevel=0.020, taper=0.14)
+        p = transform_pts(p, rot=rot_y(-ang), translate=[ca * radius, yy - 0.004, sa * radius])
         bezel_b.add_mesh(p, idx, uv, flat=True)
-        # Brass knurled thumb-screw cap
-        p2, idx2, uv2 = make_beveled_prism(sides=12, radius=0.044, height=0.065, bevel=0.012)
-        p2 = transform_pts(p2, translate=[math.cos(ang) * (radius + 0.015), yy + 0.055, math.sin(ang) * (radius + 0.015)])
-        brass_b.add_mesh(p2, idx2, uv2, flat=True)
+        # Retaining bridge tongue gripping the optical shoulder
+        pt, it, uvt = make_beveled_bar(length=0.11, width=0.072, height=0.032, bevel=0.008)
+        pt = transform_pts(pt, rot=rot_y(-ang), translate=[ca * (radius - 0.045), yy + 0.056, sa * (radius - 0.045)])
+        trim_b.add_mesh(pt, it, uvt, flat=True)
+        # Knurled satin-champagne micrometer screw cap
+        p2, idx2, uv2 = make_beveled_prism(sides=12, radius=0.038, height=0.052, bevel=0.010)
+        p2 = transform_pts(p2, translate=[ca * (radius + 0.012), yy + 0.048, sa * (radius + 0.012)])
+        trim_b.add_mesh(p2, idx2, uv2, flat=True)
 
 
 # =============================================================================
-# 1. SIX CHAMBER BEZELS
+# 1. SIX MUSEUM-GRADE OPTICAL APERTURE CHAMBERS
+#    (Machined Satin-Champagne-Bronze & Brushed-Titanium — ZERO rusty brown!)
 # =============================================================================
 
 def build_chamber_circle():
     sc = GlbScene()
-    m_copper = sc.add_material("bezel_copper", (0.82, 0.50, 0.28, 1.0), metallic=0.92, roughness=0.24)
-    m_brass = sc.add_material("accent_brass", (0.94, 0.76, 0.42, 1.0), metallic=0.96, roughness=0.18)
-    m_glow = sc.add_material("inner_ring_emissive", (0.95, 0.65, 0.35, 1.0), metallic=0.5, roughness=0.2,
-                             emissive=(0.45, 0.20, 0.08))
+    m_titanium = sc.add_material("bezel_titanium", (0.64, 0.67, 0.72, 1.0), metallic=0.92, roughness=0.22)
+    m_champagne = sc.add_material("accent_brass", (0.86, 0.78, 0.64, 1.0), metallic=0.94, roughness=0.18)
+    m_glow = sc.add_material("inner_ring_emissive", (0.88, 0.92, 0.98, 1.0), metallic=0.45, roughness=0.16,
+                             emissive=(0.24, 0.30, 0.42))
 
     b_main = MeshBuilder()
-    p, idx, uv = make_lathe(CHAMBER_MOLDING, segments=72, closed_profile=True, uv_u_scale=2.0)
+    p, idx, uv = make_lathe(CHAMBER_MOLDING, segments=128, closed_profile=True, uv_u_scale=2.0)
     b_main.add_mesh(p, idx, uv)
 
-    b_brass = MeshBuilder()
-    # Recessed brass vernier ring sitting inside the filigree channel
-    p, idx, uv = make_torus_ring(major_r=1.072, minor_r=0.012, major_segs=72, minor_segs=8)
-    p = transform_pts(p, translate=[0, 0.064, 0])
-    b_brass.add_mesh(p, idx, uv)
-    add_rivets(b_brass, 16, 1.095, 0.078, rivet_r=0.019, rivet_h=0.022, angle_offset=math.pi / 16)
-    add_cardinal_brackets(b_main, b_brass, count=4, radius=1.135)
+    b_trim = MeshBuilder()
+    # Recessed satin-champagne vernier scale ring sitting inside the micrometer channel
+    p, idx, uv = make_torus_ring(major_r=1.074, minor_r=0.011, major_segs=128, minor_segs=10)
+    p = transform_pts(p, translate=[0, 0.060, 0])
+    b_trim.add_mesh(p, idx, uv)
+    # 36 precision radial micrometer graduation hash marks
+    add_micrometer_ticks(b_trim, 36, 1.106, 0.072)
+    # 4 precision glass-lens retention clamps at 45-degree diagonals
+    add_cardinal_brackets(b_main, b_trim, count=4, radius=1.148, angle_offset=math.pi / 4.0)
 
     b_glow = MeshBuilder()
-    p, idx, uv = make_torus_ring(major_r=0.996, minor_r=0.009, major_segs=72, minor_segs=8)
-    p = transform_pts(p, translate=[0, 0.018, 0])
+    p, idx, uv = make_torus_ring(major_r=0.996, minor_r=0.008, major_segs=128, minor_segs=8)
+    p = transform_pts(p, translate=[0, 0.017, 0])
     b_glow.add_mesh(p, idx, uv)
 
-    sc.add_part("bezel", b_main, m_copper)
-    sc.add_part("brass_trim", b_brass, m_brass)
+    sc.add_part("bezel", b_main, m_titanium)
+    sc.add_part("brass_trim", b_trim, m_champagne)
     sc.add_part("rim_glow", b_glow, m_glow)
     sc.write_glb(OUT_DIR / "chamber_circle.glb")
 
 
 def build_chamber_hex():
     sc = GlbScene()
-    m_copper = sc.add_material("bezel_copper", (0.82, 0.50, 0.28, 1.0), metallic=0.92, roughness=0.24)
-    m_brass = sc.add_material("accent_brass", (0.95, 0.78, 0.44, 1.0), metallic=0.96, roughness=0.18)
-    m_glow = sc.add_material("inner_ring_emissive", (1.0, 0.82, 0.42, 1.0), metallic=0.5, roughness=0.2,
-                             emissive=(0.55, 0.35, 0.10))
+    m_titanium = sc.add_material("bezel_titanium", (0.64, 0.67, 0.72, 1.0), metallic=0.92, roughness=0.22)
+    m_champagne = sc.add_material("accent_brass", (0.87, 0.79, 0.64, 1.0), metallic=0.94, roughness=0.18)
+    m_glow = sc.add_material("inner_ring_emissive", (0.88, 0.92, 0.98, 1.0), metallic=0.45, roughness=0.16,
+                             emissive=(0.24, 0.32, 0.44))
 
     # Circumradius R_hex so inscribed circle matches ~0.92 and vertices reach ~1.06 (matching shader hex SDF!)
     r_hex = 1.055
@@ -696,44 +725,83 @@ def build_chamber_hex():
     p, idx, uv = make_polygon_sweep(verts, CHAMBER_OFFSET_MOLDING + [CHAMBER_OFFSET_MOLDING[0]], closed_loop=True)
     b_main.add_mesh(p, idx, uv, flat=False)
 
-    b_brass = MeshBuilder()
+    b_trim = MeshBuilder()
     for i in range(6):
         ang = i * math.pi / 3.0
-        vx, vz = math.cos(ang) * (r_hex + 0.09), math.sin(ang) * (r_hex + 0.09)
-        # Corner octagonal tower boss
-        p, idx, uv = make_beveled_prism(sides=8, radius=0.088, height=0.18, bevel=0.022)
-        p = transform_pts(p, rot=rot_y(ang), translate=[vx, 0.015, vz])
+        vx, vz = math.cos(ang) * (r_hex + 0.088), math.sin(ang) * (r_hex + 0.088)
+        # Corner octagonal optical prism-clamp housing
+        p, idx, uv = make_beveled_prism(sides=8, radius=0.082, height=0.16, bevel=0.020)
+        p = transform_pts(p, rot=rot_y(ang), translate=[vx, 0.012, vz])
         b_main.add_mesh(p, idx, uv, flat=True)
-        # Crown brass finial
-        p2, idx2, uv2 = make_beveled_prism(sides=6, radius=0.052, height=0.06, bevel=0.014)
-        p2 = transform_pts(p2, rot=rot_y(ang), translate=[vx, 0.12, vz])
-        b_brass.add_mesh(p2, idx2, uv2, flat=True)
-        # Mid-edge rivets
+        # Satin-champagne vernier turret cap
+        p2, idx2, uv2 = make_beveled_prism(sides=6, radius=0.048, height=0.052, bevel=0.012)
+        p2 = transform_pts(p2, rot=rot_y(ang), translate=[vx, 0.108, vz])
+        b_trim.add_mesh(p2, idx2, uv2, flat=True)
+        # Mid-edge graduation ticks & alignment pin
         ang_mid = ang + math.pi / 6.0
-        r_mid = r_hex * math.cos(math.pi / 6.0) + 0.092
-        p3, idx3, uv3 = make_beveled_prism(sides=6, radius=0.022, height=0.026, bevel=0.007)
-        p3 = transform_pts(p3, translate=[math.cos(ang_mid) * r_mid, 0.078, math.sin(ang_mid) * r_mid])
-        b_brass.add_mesh(p3, idx3, uv3, flat=True)
+        r_mid = r_hex * math.cos(math.pi / 6.0) + 0.095
+        p3, idx3, uv3 = make_beveled_bar(length=0.036, width=0.012, height=0.014, bevel=0.003)
+        p3 = transform_pts(p3, rot=rot_y(-ang_mid), translate=[math.cos(ang_mid) * r_mid, 0.075, math.sin(ang_mid) * r_mid])
+        b_trim.add_mesh(p3, idx3, uv3, flat=True)
 
     b_glow = MeshBuilder()
-    glow_prof = [(-0.008, 0.010), (0.006, 0.010), (0.006, 0.026), (-0.008, 0.026), (-0.008, 0.010)]
+    glow_prof = [(-0.007, 0.010), (0.005, 0.010), (0.005, 0.024), (-0.007, 0.024), (-0.007, 0.010)]
     p, idx, uv = make_polygon_sweep(verts, glow_prof, closed_loop=True)
     b_glow.add_mesh(p, idx, uv)
 
-    sc.add_part("bezel", b_main, m_copper)
-    sc.add_part("brass_trim", b_brass, m_brass)
+    # Machined dark-obsidian circular adapter flange seating the Hex aperture flush into the circular bench well
+    # (Eliminates any green caustic well sliver leaking below the flat hex sides + adds Leica mechanical grounding!)
+    m_baffle = sc.add_material("hex_obsidian_adapter", (0.04, 0.05, 0.08, 1.0), metallic=0.82, roughness=0.34)
+    b_baffle = MeshBuilder()
+    # Flat stepped dark-obsidian adapter ring bridging hex outer underside (r ~ 0.92..1.05) out to well lip (r = 1.26)
+    hex_inner_skirt = [(math.cos(i * math.pi / 3.0) * (r_hex + 0.02), math.sin(i * math.pi / 3.0) * (r_hex + 0.02)) for i in range(6)]
+    # Build 6 triangular/trapezoidal bridge webs from each hex flat edge to outer circular adapter rim r = 1.24
+    segs_per_edge = 8
+    r_outer_adapter = 1.24
+    y_top_ad = -0.072
+    y_bot_ad = -0.22
+    pos_ad = []
+    idx_ad = []
+    for edge_i in range(6):
+        a0 = edge_i * math.pi / 3.0
+        a1 = (edge_i + 1) * math.pi / 3.0
+        v0 = np.array(hex_inner_skirt[edge_i], dtype=np.float32)
+        v1 = np.array(hex_inner_skirt[(edge_i + 1) % 6], dtype=np.float32)
+        base_v = len(pos_ad)
+        for s in range(segs_per_edge + 1):
+            t = s / segs_per_edge
+            ang = a0 + (a1 - a0) * t
+            inner_xz = v0 * (1.0 - t) + v1 * t
+            outer_xz = np.array([math.cos(ang) * r_outer_adapter, math.sin(ang) * r_outer_adapter], dtype=np.float32)
+            pos_ad.append([inner_xz[0], y_top_ad, inner_xz[1]])
+            pos_ad.append([outer_xz[0], y_top_ad - 0.045, outer_xz[1]])
+            pos_ad.append([outer_xz[0], y_bot_ad, outer_xz[1]])
+        for s in range(segs_per_edge):
+            i0 = base_v + s * 3
+            i1 = base_v + (s + 1) * 3
+            # Top sloped dark-obsidian adapter deck (upward normal)
+            idx_ad.append([i0, i0 + 1, i1])
+            idx_ad.append([i1, i0 + 1, i1 + 1])
+            # Outer vertical skirt wall
+            idx_ad.append([i0 + 1, i0 + 2, i1 + 1])
+            idx_ad.append([i1 + 1, i0 + 2, i1 + 2])
+    b_baffle.add_mesh(np.array(pos_ad, dtype=np.float32), np.array(idx_ad, dtype=np.uint32), flat=True)
+
+    sc.add_part("bezel", b_main, m_titanium)
+    sc.add_part("hex_adapter", b_baffle, m_baffle)
+    sc.add_part("brass_trim", b_trim, m_champagne)
     sc.add_part("rim_glow", b_glow, m_glow)
     sc.write_glb(OUT_DIR / "chamber_hex.glb")
 
 
 def build_chamber_crown():
     sc = GlbScene()
-    m_copper = sc.add_material("bezel_copper", (0.84, 0.52, 0.30, 1.0), metallic=0.92, roughness=0.22)
-    m_brass = sc.add_material("accent_brass", (0.98, 0.80, 0.44, 1.0), metallic=0.96, roughness=0.16)
-    m_glow = sc.add_material("inner_ring_emissive", (1.0, 0.72, 0.38, 1.0), metallic=0.4, roughness=0.2,
-                             emissive=(0.55, 0.28, 0.12))
+    m_titanium = sc.add_material("bezel_titanium", (0.66, 0.69, 0.74, 1.0), metallic=0.92, roughness=0.20)
+    m_champagne = sc.add_material("accent_brass", (0.89, 0.80, 0.65, 1.0), metallic=0.95, roughness=0.16)
+    m_glow = sc.add_material("inner_ring_emissive", (0.90, 0.94, 1.0, 1.0), metallic=0.4, roughness=0.16,
+                             emissive=(0.28, 0.34, 0.48))
 
-    # 8-fold gently scalloped royal crown radius matching shader mask (1.0 + 0.045 * cos(8*theta))
+    # 8-fold gently scalloped optical crown radius matching shader mask (1.0 + 0.045 * cos(8*theta))
     def r_crown(theta):
         return 1.0 + 0.045 * math.cos(8.0 * theta)
 
@@ -745,52 +813,53 @@ def build_chamber_crown():
                             y_fn=y_crown, r_scale_fn=r_crown, uv_u_scale=2.0)
     b_main.add_mesh(p, idx, uv)
 
-    b_brass = MeshBuilder()
-    # 8 ornate curved crown crest prongs rising on each lobe
+    b_trim = MeshBuilder()
+    # 8 precision curved optical caliper prongs rising cleanly on each lobe
     for i in range(8):
         ang = i * math.pi / 4.0
         ca, sa = math.cos(ang), math.sin(ang)
         spine = [
-            [ca * 1.12, 0.03, sa * 1.12],
-            [ca * 1.18, 0.11, sa * 1.18],
-            [ca * 1.22, 0.19, sa * 1.22],
-            [ca * 1.17, 0.24, sa * 1.17],
+            [ca * 1.13, 0.03, sa * 1.13],
+            [ca * 1.17, 0.10, sa * 1.17],
+            [ca * 1.19, 0.17, sa * 1.19],
+            [ca * 1.15, 0.22, sa * 1.15],
         ]
-        p, idx, uv = make_tube(spine, [0.038, 0.030, 0.020, 0.010], radial_segs=8)
-        b_brass.add_mesh(p, idx, uv)
-        # Faceted pearl finial on tip of each crown prong
-        pc, ic, uvc = make_crystal(sides=6, radius=0.032, height_top=0.055, height_bot=0.035)
-        pc = transform_pts(pc, translate=[ca * 1.17, 0.255, sa * 1.17])
-        b_brass.add_mesh(pc, ic, uvc, flat=True)
+        p, idx, uv = make_tube(spine, [0.034, 0.026, 0.018, 0.009], radial_segs=8)
+        b_trim.add_mesh(p, idx, uv)
+        # Faceted optical quartz finial on tip of each caliper prong
+        pc, ic, uvc = make_crystal(sides=6, radius=0.028, height_top=0.048, height_bot=0.030)
+        pc = transform_pts(pc, translate=[ca * 1.15, 0.235, sa * 1.15])
+        b_trim.add_mesh(pc, ic, uvc, flat=True)
+
+    add_micrometer_ticks(b_trim, 32, 1.105, 0.072, y_fn=y_crown)
 
     b_glow = MeshBuilder()
-    glow_prof = [(0.992, 0.010), (1.006, 0.018), (0.996, 0.028), (0.986, 0.018)]
+    glow_prof = [(0.992, 0.010), (1.005, 0.017), (0.996, 0.026), (0.986, 0.017)]
     p, idx, uv = make_lathe(glow_prof, segments=96, closed_profile=True, y_fn=y_crown, r_scale_fn=r_crown)
     b_glow.add_mesh(p, idx, uv)
 
-    sc.add_part("bezel", b_main, m_copper)
-    sc.add_part("brass_trim", b_brass, m_brass)
+    sc.add_part("bezel", b_main, m_titanium)
+    sc.add_part("brass_trim", b_trim, m_champagne)
     sc.add_part("rim_glow", b_glow, m_glow)
     sc.write_glb(OUT_DIR / "chamber_crown.glb")
 
 
 def build_chamber_split():
     sc = GlbScene()
-    m_copper = sc.add_material("bezel_copper", (0.82, 0.50, 0.28, 1.0), metallic=0.92, roughness=0.24)
-    m_brass = sc.add_material("accent_brass", (0.94, 0.78, 0.45, 1.0), metallic=0.96, roughness=0.18)
-    m_glow = sc.add_material("inner_ring_emissive", (1.0, 0.78, 0.42, 1.0), metallic=0.5, roughness=0.2,
-                             emissive=(0.48, 0.24, 0.08))
+    m_titanium = sc.add_material("bezel_titanium", (0.64, 0.67, 0.72, 1.0), metallic=0.92, roughness=0.22)
+    m_champagne = sc.add_material("accent_brass", (0.87, 0.79, 0.64, 1.0), metallic=0.95, roughness=0.16)
+    m_glow = sc.add_material("inner_ring_emissive", (0.88, 0.92, 0.98, 1.0), metallic=0.45, roughness=0.16,
+                             emissive=(0.26, 0.32, 0.44))
 
     b_main = MeshBuilder()
-    p, idx, uv = make_lathe(CHAMBER_MOLDING, segments=72, closed_profile=True, uv_u_scale=2.0)
+    p, idx, uv = make_lathe(CHAMBER_MOLDING, segments=80, closed_profile=True, uv_u_scale=2.0)
     b_main.add_mesh(p, idx, uv)
 
-    b_brass = MeshBuilder()
-    add_rivets(b_brass, 16, 1.095, 0.078, rivet_r=0.019, rivet_h=0.022)
-    add_cardinal_brackets(b_main, b_brass, count=4, radius=1.135)
+    b_trim = MeshBuilder()
+    add_micrometer_ticks(b_trim, 32, 1.105, 0.072)
+    add_cardinal_brackets(b_main, b_trim, count=4, radius=1.148, angle_offset=math.pi / 4.0)
 
-    # Sculpted arched brass interferometer divider bridge spanning North-South (along Z)
-    # Leaves clear optical passage underneath in the center while anchoring firmly at N/S bezel mounts
+    # Sculpted satin-champagne interferometer divider bridge spanning North-South (along Z)
     for side in (-1, 1):
         spine = [
             [0.0, 0.04, side * 1.08],
@@ -798,139 +867,139 @@ def build_chamber_split():
             [0.0, 0.06, side * 0.46],
             [0.0, 0.025, side * 0.26],
         ]
-        p, idx, uv = make_tube(spine, [0.042, 0.032, 0.028, 0.024], radial_segs=8)
-        b_brass.add_mesh(p, idx, uv)
-        # Anchor pylon boss at z = ±0.26
-        pb, ib, uvb = make_beveled_prism(sides=8, radius=0.048, height=0.09, bevel=0.012)
+        p, idx, uv = make_tube(spine, [0.038, 0.028, 0.024, 0.020], radial_segs=8)
+        b_trim.add_mesh(p, idx, uv)
+        pb, ib, uvb = make_beveled_prism(sides=8, radius=0.044, height=0.082, bevel=0.011)
         pb = transform_pts(pb, translate=[0.0, 0.02, side * 0.26])
         b_main.add_mesh(pb, ib, uvb, flat=True)
 
-    # Slender high arch spanning over the central aperture between the two pylons
     arch_pts = []
     for k in range(15):
         t = k / 14.0
         z = -0.26 + 0.52 * t
         y = 0.04 + 0.14 * math.sin(t * math.pi)
         arch_pts.append([0.0, y, z])
-    pa, ia, uva = make_tube(arch_pts, 0.014, radial_segs=8)
-    b_brass.add_mesh(pa, ia, uva)
+    pa, ia, uva = make_tube(arch_pts, 0.013, radial_segs=8)
+    b_trim.add_mesh(pa, ia, uva)
 
     b_glow = MeshBuilder()
-    p, idx, uv = make_torus_ring(major_r=0.996, minor_r=0.009, major_segs=72, minor_segs=8)
-    p = transform_pts(p, translate=[0, 0.018, 0])
+    p, idx, uv = make_torus_ring(major_r=0.996, minor_r=0.008, major_segs=80, minor_segs=8)
+    p = transform_pts(p, translate=[0, 0.017, 0])
     b_glow.add_mesh(p, idx, uv)
 
-    sc.add_part("bezel", b_main, m_copper)
-    sc.add_part("brass_trim", b_brass, m_brass)
+    sc.add_part("bezel", b_main, m_titanium)
+    sc.add_part("brass_trim", b_trim, m_champagne)
     sc.add_part("rim_glow", b_glow, m_glow)
     sc.write_glb(OUT_DIR / "chamber_split.glb")
 
 
 def build_chamber_catenoid():
     sc = GlbScene()
-    m_copper = sc.add_material("bezel_copper", (0.80, 0.48, 0.34, 1.0), metallic=0.93, roughness=0.22)
-    m_brass = sc.add_material("accent_brass", (0.96, 0.72, 0.56, 1.0), metallic=0.96, roughness=0.16)
-    m_glow = sc.add_material("inner_ring_emissive", (0.95, 0.45, 0.85, 1.0), metallic=0.4, roughness=0.2,
-                             emissive=(0.55, 0.18, 0.48))
+    m_titanium = sc.add_material("bezel_titanium", (0.64, 0.67, 0.74, 1.0), metallic=0.93, roughness=0.20)
+    m_champagne = sc.add_material("accent_brass", (0.88, 0.78, 0.66, 1.0), metallic=0.95, roughness=0.16)
+    m_glow = sc.add_material("inner_ring_emissive", (0.86, 0.68, 1.0, 1.0), metallic=0.4, roughness=0.18,
+                             emissive=(0.38, 0.22, 0.52))
 
-    # True 3D hyperbolic saddle curvature: y(theta) = 0.145 * cos(2 * theta)
-    # Note: in world space x^2 - z^2 = r^2 * cos(2 * theta)!
+    # Exaggerated sculpted 3D hyperbolic saddle curvature: y(theta) = 0.22 * cos(2 * theta)
+    # Matches thinFilmShader.ts (0.22 * uArenaRadius * (x^2 - y^2)) to the millimeter!
     def y_saddle(theta):
-        return 0.145 * math.cos(2.0 * theta)
+        return 0.22 * math.cos(2.0 * theta)
 
     b_main = MeshBuilder()
-    p, idx, uv = make_lathe(CHAMBER_MOLDING, segments=80, closed_profile=True, y_fn=y_saddle, uv_u_scale=2.0)
+    p, idx, uv = make_lathe(CHAMBER_MOLDING, segments=128, closed_profile=True, y_fn=y_saddle, uv_u_scale=2.0)
     b_main.add_mesh(p, idx, uv)
 
-    # Lower hourglass base ring + 8 curved hyperbolic strut ribs connecting saddle bezel to flat optical table
-    base_prof = [(1.02, -0.34), (1.14, -0.34), (1.16, -0.28), (1.04, -0.28)]
+    # Lower hourglass base ring + 8 sculptural hyperbolic strut ribs connecting saddle bezel to optical table
+    base_prof = [(1.02, -0.42), (1.14, -0.42), (1.16, -0.35), (1.04, -0.35)]
     p, idx, uv = make_lathe(base_prof, segments=64, closed_profile=True, uv_u_scale=2.0)
     b_main.add_mesh(p, idx, uv)
 
-    b_brass = MeshBuilder()
+    b_trim = MeshBuilder()
     for i in range(8):
         ang = i * math.pi / 4.0
         ca, sa = math.cos(ang), math.sin(ang)
         yt = y_saddle(ang) - 0.04
         spine = [
-            [ca * 1.11, -0.29, sa * 1.11],
-            [ca * 0.99, -0.17 + yt * 0.35, sa * 0.99],
+            [ca * 1.12, -0.36, sa * 1.12],
+            [ca * 0.96, -0.18 + yt * 0.38, sa * 0.96],
             [ca * 1.12, yt, sa * 1.12],
         ]
         p, idx, uv = make_tube(spine, [0.028, 0.021, 0.028], radial_segs=8)
-        b_brass.add_mesh(p, idx, uv)
+        b_trim.add_mesh(p, idx, uv)
 
-    add_rivets(b_brass, 16, 1.095, 0.078, rivet_r=0.019, rivet_h=0.022, y_fn=y_saddle)
+    add_micrometer_ticks(b_trim, 32, 1.105, 0.072, y_fn=y_saddle)
 
     b_glow = MeshBuilder()
-    glow_prof = [(0.992, 0.010), (1.006, 0.018), (0.996, 0.028), (0.986, 0.018)]
-    p, idx, uv = make_lathe(glow_prof, segments=80, closed_profile=True, y_fn=y_saddle)
+    glow_prof = [(0.992, 0.010), (1.005, 0.017), (0.996, 0.026), (0.986, 0.017)]
+    p, idx, uv = make_lathe(glow_prof, segments=84, closed_profile=True, y_fn=y_saddle)
     b_glow.add_mesh(p, idx, uv)
 
-    sc.add_part("bezel", b_main, m_copper)
-    sc.add_part("brass_trim", b_brass, m_brass)
+    sc.add_part("bezel", b_main, m_titanium)
+    sc.add_part("brass_trim", b_trim, m_champagne)
     sc.add_part("rim_glow", b_glow, m_glow)
     sc.write_glb(OUT_DIR / "chamber_catenoid.glb")
 
 
 def build_chamber_crucible():
     sc = GlbScene()
-    m_copper = sc.add_material("bezel_copper", (0.76, 0.44, 0.26, 1.0), metallic=0.92, roughness=0.26)
-    m_obsidian = sc.add_material("kiln_obsidian", (0.16, 0.14, 0.20, 1.0), metallic=0.82, roughness=0.22)
-    m_brass = sc.add_material("accent_brass", (0.96, 0.76, 0.38, 1.0), metallic=0.96, roughness=0.18)
-    m_glow = sc.add_material("inner_ring_emissive", (1.0, 0.55, 0.22, 1.0), metallic=0.3, roughness=0.2,
-                             emissive=(0.75, 0.28, 0.08))
+    m_titanium = sc.add_material("bezel_titanium", (0.58, 0.62, 0.68, 1.0), metallic=0.92, roughness=0.22)
+    m_obsidian = sc.add_material("kiln_obsidian", (0.14, 0.16, 0.22, 1.0), metallic=0.84, roughness=0.20)
+    m_champagne = sc.add_material("accent_brass", (0.88, 0.78, 0.62, 1.0), metallic=0.95, roughness=0.16)
+    m_glow = sc.add_material("inner_ring_emissive", (0.98, 0.72, 0.42, 1.0), metallic=0.35, roughness=0.18,
+                             emissive=(0.48, 0.28, 0.14))
 
-    # Heavy double-walled furnace crucible molding (CCW in r,y for outward lathe normals)
     crucible_prof = [
-        (0.992, -0.065),
-        (1.030, -0.130),
-        (1.155, -0.130),
-        (1.205, -0.085),
-        (1.190,  0.010),
-        (1.168,  0.068),
-        (1.125,  0.095),
-        (1.090,  0.062),
-        (1.060,  0.088),
-        (1.022,  0.065),
+        (0.992, -0.062),
+        (1.030, -0.118),
+        (1.138, -0.118),
+        (1.168, -0.104),
+        (1.188, -0.076),
+        (1.192, -0.032),
+        (1.182,  0.014),
+        (1.168,  0.044),
+        (1.154,  0.066),
+        (1.120,  0.088),
+        (1.088,  0.058),
+        (1.058,  0.082),
+        (1.020,  0.060),
         (0.998,  0.018),
-        (0.985, -0.025),
+        (0.985, -0.022),
     ]
     b_main = MeshBuilder()
-    p, idx, uv = make_lathe(crucible_prof, segments=72, closed_profile=True, uv_u_scale=2.0)
+    p, idx, uv = make_lathe(crucible_prof, segments=128, closed_profile=True, uv_u_scale=2.0)
     b_main.add_mesh(p, idx, uv)
 
     b_obs = MeshBuilder()
-    b_brass = MeshBuilder()
-    # 16 radial heat-sink fins around the crucible rim
+    b_trim = MeshBuilder()
+    # 16 radial precision thermal-baffle fins around the crucible rim
     for i in range(16):
         ang = i * math.pi / 8.0
-        p, idx, uv = make_beveled_bar(length=0.16, width=0.036, height=0.15, bevel=0.008, taper=0.2)
-        p = transform_pts(p, rot=rot_y(-ang), translate=[math.cos(ang) * 1.18, -0.005, math.sin(ang) * 1.18])
+        p, idx, uv = make_beveled_bar(length=0.14, width=0.032, height=0.135, bevel=0.007, taper=0.2)
+        p = transform_pts(p, rot=rot_y(-ang), translate=[math.cos(ang) * 1.165, -0.004, math.sin(ang) * 1.165])
         b_obs.add_mesh(p, idx, uv, flat=True)
 
-    # 4 heavy diagonal furnace buttress lugs with brass kiln bolts
+    # 4 heavy diagonal optical-clamp buttress lugs with satin-champagne micrometer bolts
     for i in range(4):
         ang = math.pi / 4.0 + i * math.pi / 2.0
         ca, sa = math.cos(ang), math.sin(ang)
-        p, idx, uv = make_beveled_prism(sides=6, radius=0.125, height=0.22, bevel=0.025)
-        p = transform_pts(p, rot=rot_y(ang), translate=[ca * 1.17, 0.01, sa * 1.17])
+        p, idx, uv = make_beveled_prism(sides=6, radius=0.115, height=0.195, bevel=0.022)
+        p = transform_pts(p, rot=rot_y(ang), translate=[ca * 1.16, 0.01, sa * 1.16])
         b_obs.add_mesh(p, idx, uv, flat=True)
-        p2, idx2, uv2 = make_beveled_prism(sides=6, radius=0.056, height=0.08, bevel=0.015)
-        p2 = transform_pts(p2, rot=rot_y(ang), translate=[ca * 1.17, 0.14, sa * 1.17])
-        b_brass.add_mesh(p2, idx2, uv2, flat=True)
+        p2, idx2, uv2 = make_beveled_prism(sides=6, radius=0.050, height=0.068, bevel=0.013)
+        p2 = transform_pts(p2, rot=rot_y(ang), translate=[ca * 1.16, 0.125, sa * 1.16])
+        b_trim.add_mesh(p2, idx2, uv2, flat=True)
 
     b_glow = MeshBuilder()
-    p, idx, uv = make_torus_ring(major_r=1.090, minor_r=0.014, major_segs=72, minor_segs=8)
-    p = transform_pts(p, translate=[0, 0.068, 0])
+    p, idx, uv = make_torus_ring(major_r=1.088, minor_r=0.012, major_segs=80, minor_segs=8)
+    p = transform_pts(p, translate=[0, 0.064, 0])
     b_glow.add_mesh(p, idx, uv)
-    p2, idx2, uv2 = make_torus_ring(major_r=0.996, minor_r=0.010, major_segs=72, minor_segs=8)
-    p2 = transform_pts(p2, translate=[0, 0.022, 0])
+    p2, idx2, uv2 = make_torus_ring(major_r=0.996, minor_r=0.009, major_segs=80, minor_segs=8)
+    p2 = transform_pts(p2, translate=[0, 0.020, 0])
     b_glow.add_mesh(p2, idx2, uv2)
 
-    sc.add_part("bezel", b_main, m_copper)
+    sc.add_part("bezel", b_main, m_titanium)
     sc.add_part("obsidian_armor", b_obs, m_obsidian)
-    sc.add_part("brass_trim", b_brass, m_brass)
+    sc.add_part("brass_trim", b_trim, m_champagne)
     sc.add_part("rim_glow", b_glow, m_glow)
     sc.write_glb(OUT_DIR / "chamber_crucible.glb")
 
@@ -940,89 +1009,91 @@ def build_chamber_crucible():
 # =============================================================================
 
 def build_tension_pin():
+    """Machined dark-obsidian collar + brushed champagne-gold optical tension cap (zero flat white push-pin!)."""
     sc = GlbScene()
-    m_copper = sc.add_material("pin_copper", (0.86, 0.54, 0.30, 1.0), metallic=0.94, roughness=0.20)
-    m_brass = sc.add_material("pin_brass", (0.98, 0.82, 0.44, 1.0), metallic=0.96, roughness=0.16)
-    m_crystal = sc.add_material("pin_quartz", (1.0, 0.86, 0.48, 1.0), metallic=0.15, roughness=0.08,
-                                emissive=(0.85, 0.55, 0.16))
+    m_obs = sc.add_material("pin_obsidian", (0.06, 0.08, 0.12, 1.0), metallic=0.90, roughness=0.18)
+    m_champ = sc.add_material("pin_champagne", (0.76, 0.62, 0.40, 1.0), metallic=0.95, roughness=0.18)
+    m_crystal = sc.add_material("pin_quartz", (0.16, 0.10, 0.04, 1.0), metallic=0.25, roughness=0.06,
+                                emissive=(0.12, 0.08, 0.02))
 
     b_body = MeshBuilder()
-    # Turned waisted copper spindle from y = -0.35 (anchor below film) to y = +0.55
     prof = [
         (0.01, -0.36),
-        (0.42, -0.34),
-        (0.50, -0.22),
-        (0.32, -0.06),
-        (0.46,  0.04),  # meniscus flare collar
-        (0.28,  0.14),
-        (0.22,  0.34),
-        (0.38,  0.46),
-        (0.28,  0.54),
+        (0.46, -0.34),
+        (0.54, -0.20),
+        (0.36, -0.04),
+        (0.50,  0.05),
+        (0.32,  0.16),
+        (0.26,  0.34),
+        (0.42,  0.46),
+        (0.34,  0.54),
         (0.01,  0.54),
     ]
-    p, idx, uv = make_lathe(prof, segments=24)
+    p, idx, uv = make_lathe(prof, segments=28)
     b_body.add_mesh(p, idx, uv)
 
-    b_brass = MeshBuilder()
-    # Mid-shaft decorative knurled collar ring + 6 miniature flutes
-    p, idx, uv = make_torus_ring(major_r=0.44, minor_r=0.065, major_segs=24, minor_segs=8)
-    p = transform_pts(p, translate=[0, 0.04, 0])
-    b_brass.add_mesh(p, idx, uv)
+    b_champ = MeshBuilder()
+    # Sculpted brushed champagne-gold meniscus collar + crown bezel framing the optical pin lens
+    p, idx, uv = make_torus_ring(major_r=0.48, minor_r=0.062, major_segs=28, minor_segs=8)
+    p = transform_pts(p, translate=[0, 0.05, 0])
+    b_champ.add_mesh(p, idx, uv)
+    p2, idx2, uv2 = make_torus_ring(major_r=0.35, minor_r=0.058, major_segs=28, minor_segs=8)
+    p2 = transform_pts(p2, translate=[0, 0.52, 0])
+    b_champ.add_mesh(p2, idx2, uv2)
     for i in range(6):
         ang = i * math.pi / 3.0
-        pf, if_, uvf = make_beveled_bar(length=0.12, width=0.06, height=0.28, bevel=0.012)
-        pf = transform_pts(pf, rot=rot_y(ang), translate=[math.cos(ang) * 0.26, 0.28, math.sin(ang) * 0.26])
-        b_brass.add_mesh(pf, if_, uvf, flat=True)
+        pf, if_, uvf = make_beveled_bar(length=0.11, width=0.055, height=0.28, bevel=0.012)
+        pf = transform_pts(pf, rot=rot_y(ang), translate=[math.cos(ang) * 0.28, 0.28, math.sin(ang) * 0.28])
+        b_champ.add_mesh(pf, if_, uvf, flat=True)
 
     b_crys = MeshBuilder()
-    pc, ic, uvc = make_crystal(sides=6, radius=0.30, height_top=0.46, height_bot=0.22, girdle=0.06)
-    pc = transform_pts(pc, translate=[0, 0.72, 0])
-    b_crys.add_mesh(pc, ic, uvc, flat=True)
+    # Smooth recessed obsidian-champagne optical cabochon lens cap
+    cap_prof = [
+        (0.01, 0.48), (0.28, 0.50), (0.30, 0.56), (0.24, 0.65), (0.12, 0.71), (0.01, 0.73)
+    ]
+    pc, ic, uvc = make_lathe(cap_prof, segments=28)
+    b_crys.add_mesh(pc, ic, uvc, flat=False)
 
-    sc.add_part("spindle", b_body, m_copper)
-    sc.add_part("collar", b_brass, m_brass)
+    sc.add_part("spindle", b_body, m_obs)
+    sc.add_part("collar", b_champ, m_champ)
     sc.add_part("crystal_tip", b_crys, m_crystal)
     sc.write_glb(OUT_DIR / "tension_pin.glb")
 
 
 def build_rotating_arm():
+    """Machined burnished champagne-gold & mirror-obsidian horological sweeper arm (zero pale white!)."""
     sc = GlbScene()
-    m_brass = sc.add_material("arm_brass", (0.94, 0.74, 0.38, 1.0), metallic=0.95, roughness=0.18)
-    m_copper = sc.add_material("arm_copper", (0.82, 0.46, 0.25, 1.0), metallic=0.92, roughness=0.24)
-    m_glow = sc.add_material("arm_edge_glow", (1.0, 0.85, 0.45, 1.0), metallic=0.4, roughness=0.15,
-                             emissive=(0.8, 0.5, 0.14))
+    m_champ = sc.add_material("arm_champagne", (0.72, 0.58, 0.36, 1.0), metallic=0.95, roughness=0.20)
+    m_obs = sc.add_material("arm_obsidian", (0.06, 0.08, 0.13, 1.0), metallic=0.90, roughness=0.18)
+    m_glow = sc.add_material("arm_edge_glow", (0.86, 0.68, 0.36, 1.0), metallic=0.5, roughness=0.16,
+                             emissive=(0.24, 0.16, 0.05))
 
-    b_brass = MeshBuilder()
-    b_copper = MeshBuilder()
+    b_champ = MeshBuilder()
+    b_ti = MeshBuilder()
     b_glow = MeshBuilder()
 
-    # Central horological hub gear + stacked stepped cap
     p, idx, uv = make_beveled_prism(sides=16, radius=0.14, height=0.12, bevel=0.02)
     p = transform_pts(p, translate=[0, 0.05, 0])
-    b_copper.add_mesh(p, idx, uv, flat=True)
+    b_ti.add_mesh(p, idx, uv, flat=True)
     p2, idx2, uv2 = make_beveled_prism(sides=8, radius=0.085, height=0.08, bevel=0.015)
     p2 = transform_pts(p2, translate=[0, 0.13, 0])
-    b_brass.add_mesh(p2, idx2, uv2, flat=True)
+    b_champ.add_mesh(p2, idx2, uv2, flat=True)
 
-    # Sweeping tapered main blade along +X from 0.0 to 1.0
     pb, ib, uvb = make_beveled_bar(length=0.98, width=0.085, height=0.055, bevel=0.015, taper=0.42)
     pb = transform_pts(pb, translate=[0.50, 0.045, 0.0])
-    b_brass.add_mesh(pb, ib, uvb, flat=True)
+    b_champ.add_mesh(pb, ib, uvb, flat=True)
 
-    # Dorsal structural rib along top of blade
     pr, ir, uvr = make_beveled_bar(length=0.82, width=0.032, height=0.042, bevel=0.008, taper=0.45)
     pr = transform_pts(pr, translate=[0.44, 0.082, 0.0])
-    b_copper.add_mesh(pr, ir, uvr, flat=True)
+    b_ti.add_mesh(pr, ir, uvr, flat=True)
 
-    # Counterweight tail along -X
     pt, it, uvt = make_beveled_bar(length=0.26, width=0.10, height=0.06, bevel=0.015, taper=-0.2)
     pt = transform_pts(pt, translate=[-0.15, 0.045, 0.0])
-    b_copper.add_mesh(pt, it, uvt, flat=True)
+    b_ti.add_mesh(pt, it, uvt, flat=True)
     pc, ic, uvc = make_beveled_prism(sides=8, radius=0.068, height=0.075, bevel=0.014)
     pc = transform_pts(pc, translate=[-0.27, 0.045, 0.0])
-    b_brass.add_mesh(pc, ic, uvc, flat=True)
+    b_champ.add_mesh(pc, ic, uvc, flat=True)
 
-    # Curved glowing meniscus-skimming plow vane at tip (+X = 0.96)
     tip_spine = [
         [0.92, 0.05, -0.06],
         [1.00, 0.02, 0.0],
@@ -1031,230 +1102,276 @@ def build_rotating_arm():
     pv, iv, uvv = make_tube(tip_spine, [0.016, 0.026, 0.016], radial_segs=8)
     b_glow.add_mesh(pv, iv, uvv)
 
-    sc.add_part("blade", b_brass, m_brass)
-    sc.add_part("hub_copper", b_copper, m_copper)
+    sc.add_part("blade", b_champ, m_champ)
+    sc.add_part("hub_copper", b_ti, m_obs)
     sc.add_part("plow_tip", b_glow, m_glow)
     sc.write_glb(OUT_DIR / "rotating_arm.glb")
 
 
 def build_dew_orb():
     sc = GlbScene()
-    m_gold = sc.add_material("dew_filigree", (0.98, 0.84, 0.42, 1.0), metallic=0.96, roughness=0.14)
-    m_core = sc.add_material("dew_core", (1.0, 0.96, 0.78, 1.0), metallic=0.1, roughness=0.05,
-                             emissive=(0.95, 0.82, 0.45))
+    m_plat = sc.add_material("dew_filigree", (0.88, 0.90, 0.95, 1.0), metallic=0.96, roughness=0.12)
+    m_core = sc.add_material("dew_core", (0.98, 0.96, 0.88, 1.0), metallic=0.12, roughness=0.05,
+                             emissive=(0.82, 0.78, 0.56))
 
     b_core = MeshBuilder()
-    # Faceted alchemical briolette crystal pearl
-    pc, ic, uvc = make_crystal(sides=10, radius=0.62, height_top=0.82, height_bot=0.72, girdle=0.18)
+    pc, ic, uvc = make_crystal(sides=10, radius=0.64, height_top=0.84, height_bot=0.74, girdle=0.18)
     b_core.add_mesh(pc, ic, uvc, flat=True)
 
-    b_gold = MeshBuilder()
-    # Two tilted intersecting delicate meridian filigree rings
-    r1, i1, uv1 = make_torus_ring(major_r=0.92, minor_r=0.055, major_segs=32, minor_segs=8)
+    b_plat = MeshBuilder()
+    r1, i1, uv1 = make_torus_ring(major_r=0.94, minor_r=0.052, major_segs=32, minor_segs=8)
     r1 = transform_pts(r1, rot=rot_x(0.75) @ rot_z(0.45))
-    b_gold.add_mesh(r1, i1, uv1)
+    b_plat.add_mesh(r1, i1, uv1)
 
-    r2, i2, uv2 = make_torus_ring(major_r=0.92, minor_r=0.055, major_segs=32, minor_segs=8)
+    r2, i2, uv2 = make_torus_ring(major_r=0.94, minor_r=0.052, major_segs=32, minor_segs=8)
     r2 = transform_pts(r2, rot=rot_x(-0.75) @ rot_z(-0.45))
-    b_gold.add_mesh(r2, i2, uv2)
+    b_plat.add_mesh(r2, i2, uv2)
 
     sc.add_part("dew_core", b_core, m_core)
-    sc.add_part("dew_cage", b_gold, m_gold)
+    sc.add_part("dew_cage", b_plat, m_plat)
     sc.write_glb(OUT_DIR / "dew_orb.glb")
 
 
 def build_cathedral_vault():
     """
-    Sunken darkroom optical observatory gallery cleanly BELOW the suspended copper chamber
-    (y = -1.6 to -3.5). ZERO high overhead pipes/arches/struts behind the HUD!
-    Uses seamless 32-sided terraced basalt masonry so basalt_albedo + basalt_normal wrap
-    smoothly into exponential darkroom fog with zero polygonal black cutout gaps.
+    SUSPENDED SCULPTURAL 3D OPTICAL VESSEL CHALICE & DEEP SUBMERGED ASTROLABE WELL
+    (r <= 3.16m ONLY — ZERO giant dark dish blocking @env-architect's 5 full-screen worlds,
+    ZERO ugly road-stripe pillar blocks, ZERO grey-blue suction feet!)
+    - Deep multi-tiered 3D optical vessel interior descending from y = -0.10 down to y = -1.86m
+      with 12 fluted vertical brass/titanium ribs & 3 submerged luminous depth calibration rings.
+    - Sculpted tapered outer chalice astrolabe hull (y = -0.10 -> -1.94) suspending the vessel
+      cleanly in mid-air over each Act's breathtaking architectural world!
+    - 4 minimal, elegant beveled gimbal pivot trunnions around r = 3.06m.
+    - Sculpted 3D multi-lens sapphire condenser basin resting at y = -1.84m.
     """
     sc = GlbScene()
-    m_basalt = sc.add_material("cathedral_basalt", (0.045, 0.036, 0.075, 1.0), metallic=0.15, roughness=0.85)
-    m_bronze = sc.add_material("cathedral_bronze", (0.28, 0.17, 0.11, 1.0), metallic=0.85, roughness=0.34)
-    m_brass = sc.add_material("cathedral_brass", (0.64, 0.44, 0.22, 1.0), metallic=0.92, roughness=0.26)
+    m_hull = sc.add_material("vessel_hull", (0.14, 0.16, 0.22, 1.0), metallic=0.82, roughness=0.28)
+    m_titanium = sc.add_material("workbench_titanium", (0.36, 0.42, 0.50, 1.0), metallic=0.90, roughness=0.24)
+    m_champagne = sc.add_material("workbench_champagne", (0.76, 0.62, 0.38, 1.0), metallic=0.94, roughness=0.18)
+    m_glass = sc.add_material("condenser_glass", (0.20, 0.42, 0.62, 1.0), metallic=0.20, roughness=0.06,
+                              emissive=(0.10, 0.24, 0.38))
+    m_well_glow = sc.add_material("well_depth_ring", (0.94, 0.80, 0.52, 1.0), metallic=0.75, roughness=0.16,
+                                  emissive=(0.55, 0.42, 0.22))
 
-    b_stone = MeshBuilder()
-    b_bronze = MeshBuilder()
-    b_brass = MeshBuilder()
+    b_hull = MeshBuilder()
+    b_titanium = MeshBuilder()
+    b_champagne = MeshBuilder()
+    b_glass = MeshBuilder()
+    b_well_glow = MeshBuilder()
 
-    # Wide seamless sunken circular basalt observatory gallery well (y = -1.62 down to -3.50)
-    # Outer skirt drops gently down to -3.50 at r = 12.5 so NO edge seam or black cutout gap ever shows!
-    gallery_prof = [
-        (12.50, -3.50),
-        (10.80, -2.35),
-        (8.60,  -1.64),
-        (7.10,  -1.64),
-        (6.85,  -1.84),
-        (5.55,  -1.84),
-        (5.30,  -2.06),
-        (4.25,  -2.06),
-        (3.85,  -2.24),
-        (3.55,  -2.24),
+    # 1. Suspended Sculpted Outer Chalice Hull & Deep Fluted Inner Vessel Wall (r <= 3.12m!)
+    #    Silky 128-segment revolved profile with smooth rounded chamfers so zero 1px dark rim-aliasing occurs!
+    chalice_prof = [
+        (2.42, -1.86),  # inner floor collar opening (caustics disc sits cleanly at y = -1.85m!)
+        (2.58, -1.82),  # inner lower vessel wall
+        (2.67, -1.16),  # inner mid vessel wall
+        (2.74, -0.44),  # inner upper vessel wall
+        (2.82, -0.20),  # inner top seating bevel tucked smoothly under chamber bezel
+        (2.98, -0.19),  # upper shoulder inner
+        (3.07, -0.22),  # rounded outer shoulder A
+        (3.12, -0.32),  # rounded outer shoulder B
+        (3.11, -0.48),  # sculpted upper chalice curve
+        (3.02, -0.86),  # tapered sculpted chalice mid hull
+        (2.86, -1.36),  # tapered sculpted chalice lower hull
+        (2.64, -1.80),  # rounded underside curve A
+        (2.54, -1.91),  # rounded underside curve B
+        (2.42, -1.94),  # underside inner rim
     ]
-    p, idx, uv = make_lathe(gallery_prof, segments=32, uv_u_scale=8.0)
-    b_stone.add_mesh(p, idx, uv, flat=False)
+    p, idx, uv = make_lathe(chalice_prof, segments=128, closed_profile=True, uv_u_scale=4.0)
+    b_hull.add_mesh(p, idx, uv, flat=False)
 
-    # 8 low-slung cantilevered dark-bronze observatory plinths & floor ribs strictly BELOW y = -1.15
-    for i in range(8):
-        ang = i * math.pi / 4.0 + math.pi / 8.0
+    # 2. DEEP 3D VESSEL INTERIOR ARCHITECTURE (visible straight through the translucent soap film!)
+    #    - 12 fluted vertical brass & brushed-titanium interior ribs descending y = -0.16 -> -1.82m
+    for i in range(12):
+        ang = i * (2.0 * math.pi / 12.0)
         ca, sa = math.cos(ang), math.sin(ang)
-
-        # Low terraced stone pedestal buttress tucked below the gallery rim
-        pp, ip, uvp = make_beveled_prism(sides=8, radius=0.36, height=0.42, bevel=0.05)
-        pp = transform_pts(pp, rot=rot_y(ang), translate=[ca * 5.85, -1.78, sa * 5.85])
-        b_stone.add_mesh(pp, ip, uvp, flat=True)
-
-        # Low bronze radial floor rib sweeping inward beneath the suspended optical ring
-        strut_pts = [
-            [ca * 5.80, -1.68, sa * 5.80],
-            [ca * 4.55, -1.72, sa * 4.55],
-            [ca * 3.55, -1.24, sa * 3.55],
+        rib_pts = [
+            [ca * 2.74, -0.16, sa * 2.74],
+            [ca * 2.70, -0.68, sa * 2.70],
+            [ca * 2.64, -1.26, sa * 2.64],
+            [ca * 2.48, -1.82, sa * 2.48],
         ]
-        pst, ist, uvst = make_tube(strut_pts, [0.095, 0.072, 0.055], radial_segs=8)
-        b_bronze.add_mesh(pst, ist, uvst)
+        pr, ir, uvr = make_tube(rib_pts, [0.052, 0.064, 0.060, 0.048], radial_segs=6)
+        (b_champagne if i % 3 == 0 else b_titanium).add_mesh(pr, ir, uvr)
 
-        # Recessed bronze compass boss on each gallery plinth
-        pb, ib, uvb = make_beveled_prism(sides=6, radius=0.16, height=0.10, bevel=0.02)
-        pb = transform_pts(pb, rot=rot_y(ang), translate=[ca * 5.85, -1.56, sa * 5.85])
-        b_bronze.add_mesh(pb, ib, uvb, flat=True)
+    #    - 3 Luminous Submerged Graduation Depth Rings descending inside the vessel wall
+    for ry, rrad, minor_r in [
+        (-0.52, 2.70, 0.026),
+        (-1.12, 2.64, 0.028),
+        (-1.70, 2.52, 0.032),
+    ]:
+        pg, ig, uvg = make_torus_ring(major_r=rrad, minor_r=minor_r, major_segs=64, minor_segs=8)
+        pg = transform_pts(pg, translate=[0, ry, 0])
+        b_well_glow.add_mesh(pg, ig, uvg)
 
-    # Lower machined horological brass astrolabe horizon ring cleanly below chamber at y = -1.22, r = 3.50
-    pr, ir, uvr = make_torus_ring(major_r=3.50, minor_r=0.048, major_segs=64, minor_segs=8, bevel_aspect=1.35)
-    pr = transform_pts(pr, translate=[0, -1.22, 0])
-    b_brass.add_mesh(pr, ir, uvr)
+    #    - Sculpted 3D Multi-Lens Condenser Basin Hardware resting at y = -1.84m (bottom of well!)
+    for r_lens, mr_lens in [(2.18, 0.048), (1.38, 0.038), (0.62, 0.030)]:
+        plb, ilb, uvlb = make_torus_ring(major_r=r_lens, minor_r=mr_lens, major_segs=56, minor_segs=8, bevel_aspect=0.75)
+        plb = transform_pts(plb, translate=[0, -1.82, 0])
+        b_champagne.add_mesh(plb, ilb, uvlb)
 
-    # Secondary wider graduated gallery trim ring embedded along the upper stone step at y = -1.63, r = 7.05
-    pr2, ir2, uvr2 = make_torus_ring(major_r=7.05, minor_r=0.042, major_segs=64, minor_segs=8)
-    pr2 = transform_pts(pr2, translate=[0, -1.63, 0])
-    b_bronze.add_mesh(pr2, ir2, uvr2)
+    basin_lens_prof = [
+        (0.01, -1.85), (0.58, -1.84), (0.56, -1.78), (0.36, -1.72), (0.01, -1.69)
+    ]
+    pbl, ibl, uvbl = make_lathe(basin_lens_prof, segments=36)
+    b_glass.add_mesh(pbl, ibl, uvbl, flat=False)
 
-    sc.add_part("basalt_vault", b_stone, m_basalt)
-    sc.add_part("bronze_arches", b_bronze, m_bronze)
-    sc.add_part("astrolabe_ring", b_brass, m_brass)
+    for i in range(4):
+        ang = i * math.pi / 2.0 + math.pi / 4.0
+        pv, iv, uvv = make_beveled_bar(length=1.54, width=0.045, height=0.035, bevel=0.008)
+        pv = transform_pts(pv, rot=rot_y(-ang), translate=[math.cos(ang) * 1.40, -1.82, math.sin(ang) * 1.40])
+        b_titanium.add_mesh(pv, iv, uvv, flat=True)
+
+    # 3. Sleek Outer Astrolabe Gimbal Ring & 4 Elegant Cardinal Gimbal Trunnion Bearings (r = 3.16m)
+    pr_out, ir_out, uvr_out = make_torus_ring(major_r=3.14, minor_r=0.044, major_segs=128, minor_segs=12, bevel_aspect=1.15)
+    pr_out = transform_pts(pr_out, translate=[0, -0.28, 0])
+    b_champagne.add_mesh(pr_out, ir_out, uvr_out)
+
+    for i in range(4):
+        ang = i * math.pi / 2.0 + math.pi / 4.0
+        ca, sa = math.cos(ang), math.sin(ang)
+        pj, ij, uvj = make_beveled_prism(sides=8, radius=0.14, height=0.18, bevel=0.028)
+        pj = transform_pts(pj, rot=rot_y(ang), translate=[ca * 3.22, -0.24, sa * 3.22])
+        b_champagne.add_mesh(pj, ij, uvj, flat=True)
+        # Sleek external brass rib curving under the chalice hull
+        ext_rib = [
+            [ca * 3.18, -0.32, sa * 3.18],
+            [ca * 3.06, -0.92, sa * 3.06],
+            [ca * 2.68, -1.78, sa * 2.68],
+        ]
+        per, ier, uver = make_tube(ext_rib, [0.056, 0.046, 0.038], radial_segs=8)
+        b_champagne.add_mesh(per, ier, uver)
+
+    sc.add_part("vessel_hull", b_hull, m_hull)
+    sc.add_part("workbench_titanium", b_titanium, m_titanium)
+    sc.add_part("workbench_champagne", b_champagne, m_champagne)
+    sc.add_part("condenser_glass", b_glass, m_glass)
+    sc.add_part("well_depth_ring", b_well_glow, m_well_glow)
     sc.write_glb(OUT_DIR / "cathedral_vault.glb")
 
 
 # =============================================================================
-# 3. FIVE ARTICULATED SCULPTED 3D ENEMIES (DARK OBSIDIAN / BRONZE SILHOUETTES)
+# 3. FIVE ARTICULATED SCULPTED 3D ENEMIES (CRISP OBSIDIAN / TITANIUM SILHOUETTES)
 # =============================================================================
 
 def build_enemy_spider():
-    """Capillary Spider: blackened-obsidian segmented carapace + patinated-bronze articulated legs + crimson ruby optics."""
+    """Capillary Spider: obsidian segmented carapace + alternating articulated stepping legs_a/legs_b + ruby optics."""
     sc = GlbScene()
-    m_shell = sc.add_material("spider_obsidian", (0.075, 0.055, 0.105, 1.0), metallic=0.86, roughness=0.22)
-    m_bronze = sc.add_material("spider_bronze", (0.34, 0.21, 0.13, 1.0), metallic=0.90, roughness=0.24)
-    m_eye = sc.add_material("spider_lens", (1.0, 0.22, 0.36, 1.0), metallic=0.15, roughness=0.06,
-                            emissive=(1.0, 0.16, 0.28))
+    m_shell = sc.add_material("spider_obsidian", (0.085, 0.095, 0.145, 1.0), metallic=0.88, roughness=0.18)
+    m_titanium = sc.add_material("spider_titanium", (0.58, 0.62, 0.70, 1.0), metallic=0.92, roughness=0.20)
+    m_eye = sc.add_material("spider_lens", (1.0, 0.24, 0.40, 1.0), metallic=0.15, roughness=0.06,
+                            emissive=(1.0, 0.18, 0.34))
 
     b_shell = MeshBuilder()
-    b_legs = MeshBuilder()
+    b_legs_a = MeshBuilder()
+    b_legs_b = MeshBuilder()
     b_eye = MeshBuilder()
 
     # Angular faceted cephalothorax (front body along +Z)
     ceph_prof = [
-        (0.01, -0.14), (0.36, -0.10), (0.46, 0.08), (0.34, 0.24), (0.16, 0.32), (0.01, 0.34)
+        (0.01, -0.14), (0.38, -0.10), (0.48, 0.08), (0.36, 0.26), (0.16, 0.34), (0.01, 0.36)
     ]
     p, idx, uv = make_lathe(ceph_prof, segments=12, r_scale_fn=lambda t: 1.0 + 0.12 * math.cos(6 * t))
-    p = transform_pts(p, scale=[0.95, 0.90, 1.15], translate=[0, 0.22, 0.24])
+    p = transform_pts(p, scale=[0.98, 0.94, 1.18], translate=[0, 0.24, 0.24])
     b_shell.add_mesh(p, idx, uv, flat=True)
 
-    # 3 overlapping armored obsidian abdomen plates (tapered horological tergites along -Z)
+    # 3 overlapping armored obsidian abdomen plates
     for k, (zc, scx, scy, scz) in enumerate([
-        (-0.18, 0.92, 0.85, 0.60),
-        (-0.46, 1.05, 0.96, 0.72),
-        (-0.76, 0.72, 0.72, 0.65),
+        (-0.18, 0.94, 0.88, 0.62),
+        (-0.48, 1.08, 1.00, 0.74),
+        (-0.78, 0.74, 0.74, 0.66),
     ]):
         plate_prof = [
-            (0.01, -0.14), (0.42, -0.08), (0.54, 0.08), (0.44, 0.28), (0.20, 0.38), (0.01, 0.40)
+            (0.01, -0.14), (0.44, -0.08), (0.56, 0.08), (0.46, 0.30), (0.20, 0.40), (0.01, 0.42)
         ]
         pp, ip, uvp = make_lathe(plate_prof, segments=12, r_scale_fn=lambda t: 1.0 + 0.14 * math.cos(6 * t))
-        pp = transform_pts(pp, rot=rot_x(-0.14 * k), scale=[scx, scy, scz], translate=[0, 0.26 + 0.03 * (1 - abs(k - 1)), zc])
+        pp = transform_pts(pp, rot=rot_x(-0.14 * k), scale=[scx, scy, scz], translate=[0, 0.28 + 0.03 * (1 - abs(k - 1)), zc])
         b_shell.add_mesh(pp, ip, uvp, flat=True)
 
-    # Dorsal bronze spine keel + glowing crimson ruby optic cluster
-    keel, ik, uvk = make_beveled_bar(length=0.78, width=0.10, height=0.14, bevel=0.022, taper=0.35)
-    keel = transform_pts(keel, rot=rot_y(math.pi / 2), translate=[0, 0.56, -0.34])
-    b_legs.add_mesh(keel, ik, uvk, flat=True)
+    # Dorsal titanium spine keel + twin forward chelicera pincers
+    keel, ik, uvk = make_beveled_bar(length=0.82, width=0.11, height=0.15, bevel=0.024, taper=0.35)
+    keel = transform_pts(keel, rot=rot_y(math.pi / 2), translate=[0, 0.60, -0.34])
+    b_shell.add_mesh(keel, ik, uvk, flat=True)
 
-    p, idx, uv = make_crystal(sides=6, radius=0.19, height_top=0.28, height_bot=0.12)
-    p = transform_pts(p, rot=rot_x(0.45), translate=[0, 0.44, 0.40])
+    p, idx, uv = make_crystal(sides=6, radius=0.20, height_top=0.30, height_bot=0.12)
+    p = transform_pts(p, rot=rot_x(0.45), translate=[0, 0.46, 0.42])
     b_eye.add_mesh(p, idx, uv, flat=True)
-    for sx in (-0.18, 0.18):
-        pe, ie, uve = make_crystal(sides=6, radius=0.10, height_top=0.15, height_bot=0.06)
-        pe = transform_pts(pe, rot=rot_x(0.62), translate=[sx, 0.36, 0.52])
+    for sx in (-0.19, 0.19):
+        pe, ie, uve = make_crystal(sides=6, radius=0.11, height_top=0.16, height_bot=0.06)
+        pe = transform_pts(pe, rot=rot_x(0.62), translate=[sx, 0.38, 0.54])
         b_eye.add_mesh(pe, ie, uve, flat=True)
 
-    # 8 arched articulated patinated-bronze stiletto legs + twin sharp pincers
-    leg_angles = [-0.64, -0.20, 0.22, 0.68]
+    # 8 arched articulated brushed-titanium stiletto legs split into alternating gait pairs (legs_a / legs_b)
+    leg_angles = [-0.66, -0.20, 0.22, 0.68]
     for side in (-1, 1):
-        fang = [[side * 0.16, 0.22, 0.56], [side * 0.26, 0.18, 0.80], [side * 0.10, 0.08, 0.94]]
-        pf, if_, uvf = make_tube(fang, [0.065, 0.048, 0.014], radial_segs=6)
-        b_legs.add_mesh(pf, if_, uvf)
+        fang = [[side * 0.16, 0.24, 0.58], [side * 0.28, 0.19, 0.84], [side * 0.10, 0.08, 0.98]]
+        pf, if_, uvf = make_tube(fang, [0.070, 0.050, 0.015], radial_segs=6)
+        b_legs_a.add_mesh(pf, if_, uvf)
 
         for li, z_ang in enumerate(leg_angles):
-            reach = 1.14 + (0.14 if li in (1, 2) else 0.0)
+            reach = 1.24 + (0.16 if li in (1, 2) else 0.0)
             ca = math.cos(z_ang)
             sa = math.sin(z_ang)
-            p0 = [side * 0.26, 0.24, 0.18 + sa * 0.24]
-            p1 = [side * (0.68 * ca + 0.18), 0.78, 0.12 + sa * 0.56]
-            p2 = [side * (1.04 * ca + 0.10), 0.52, sa * 0.96]
-            p3 = [side * (reach * ca), 0.0, sa * reach * 1.06]
-            pl, il, uvl = make_curved_leg(p0, p1, p2, p3, r_start=0.072, r_mid=0.056, r_tip=0.015)
-            b_legs.add_mesh(pl, il, uvl)
+            p0 = [side * 0.28, 0.26, 0.18 + sa * 0.24]
+            p1 = [side * (0.74 * ca + 0.18), 0.86, 0.12 + sa * 0.58]
+            p2 = [side * (1.12 * ca + 0.10), 0.56, sa * 1.00]
+            p3 = [side * (reach * ca), 0.0, sa * reach * 1.08]
+            pl, il, uvl = make_curved_leg(p0, p1, p2, p3, r_start=0.076, r_mid=0.058, r_tip=0.016)
+            # Alternating diagonal tripod gait grouping!
+            target_legs = b_legs_a if ((li + (0 if side < 0 else 1)) % 2 == 0) else b_legs_b
+            target_legs.add_mesh(pl, il, uvl)
 
     sc.add_part("carapace", b_shell, m_shell)
-    sc.add_part("legs", b_legs, m_bronze)
+    sc.add_part("legs_a", b_legs_a, m_titanium)
+    sc.add_part("legs_b", b_legs_b, m_titanium)
     sc.add_part("lens_core", b_eye, m_eye)
     sc.write_glb(OUT_DIR / "enemy_spider.glb")
 
 
 def build_enemy_leech():
-    """Meniscus Leech: deep obsidian 12-fluted siphon bell + patinated bronze ribs + electric-violet core."""
+    """Meniscus Leech: deep obsidian 12-fluted siphon bell + satin-platinum ribs + pulsing violet prism core."""
     sc = GlbScene()
-    m_shell = sc.add_material("leech_obsidian", (0.085, 0.052, 0.135, 1.0), metallic=0.86, roughness=0.22)
-    m_rim = sc.add_material("leech_bronze", (0.36, 0.22, 0.14, 1.0), metallic=0.90, roughness=0.24)
-    m_core = sc.add_material("leech_siphon_core", (0.76, 0.34, 1.0, 1.0), metallic=0.1, roughness=0.08,
-                             emissive=(0.72, 0.28, 1.0))
+    m_shell = sc.add_material("leech_obsidian", (0.095, 0.082, 0.165, 1.0), metallic=0.88, roughness=0.18)
+    m_rim = sc.add_material("leech_platinum", (0.64, 0.68, 0.76, 1.0), metallic=0.92, roughness=0.20)
+    m_core = sc.add_material("leech_siphon_core", (0.78, 0.36, 1.0, 1.0), metallic=0.12, roughness=0.06,
+                             emissive=(0.74, 0.30, 1.0))
 
     b_shell = MeshBuilder()
     b_rim = MeshBuilder()
     b_core = MeshBuilder()
 
-    # 12-fluted radial dark-obsidian siphon bell
     bell_prof = [
-        (0.30, 0.0),
-        (0.98, 0.04),
-        (1.06, 0.16),
-        (0.88, 0.36),
-        (0.62, 0.54),
-        (0.42, 0.64),
-        (0.26, 0.50),
-        (0.20, 0.24),
+        (0.32, 0.0),
+        (1.02, 0.04),
+        (1.10, 0.18),
+        (0.92, 0.40),
+        (0.64, 0.58),
+        (0.44, 0.68),
+        (0.28, 0.54),
+        (0.22, 0.26),
     ]
-    p, idx, uv = make_lathe(bell_prof, segments=48, r_scale_fn=lambda t: 1.0 + 0.16 * math.cos(12 * t))
+    p, idx, uv = make_lathe(bell_prof, segments=48, r_scale_fn=lambda t: 1.0 + 0.18 * math.cos(12 * t))
     b_shell.add_mesh(p, idx, uv)
 
-    # 6 curved radial bronze siphon ribs arcing from skirt to crown with sharp claw tips
     for i in range(6):
         ang = i * math.pi / 3.0
         ca, sa = math.cos(ang), math.sin(ang)
         spine = [
-            [ca * 1.12, 0.04, sa * 1.12],
-            [ca * 0.94, 0.42, sa * 0.94],
-            [ca * 0.50, 0.72, sa * 0.50],
-            [ca * 0.30, 0.64, sa * 0.30],
+            [ca * 1.18, 0.04, sa * 1.18],
+            [ca * 0.98, 0.46, sa * 0.98],
+            [ca * 0.52, 0.78, sa * 0.52],
+            [ca * 0.30, 0.68, sa * 0.30],
         ]
-        pr, ir, uvr = make_tube(spine, [0.052, 0.072, 0.052, 0.032], radial_segs=8)
+        pr, ir, uvr = make_tube(spine, [0.054, 0.076, 0.054, 0.032], radial_segs=8)
         b_rim.add_mesh(pr, ir, uvr)
 
-    pr2, ir2, uvr2 = make_torus_ring(major_r=0.38, minor_r=0.058, major_segs=24, minor_segs=8)
-    pr2 = transform_pts(pr2, translate=[0, 0.64, 0])
+    # Sculpted dark-chrome optical aperture bezel gripping the recessed violet prism core
+    pr2, ir2, uvr2 = make_torus_ring(major_r=0.42, minor_r=0.068, major_segs=28, minor_segs=8, bevel_aspect=1.25)
+    pr2 = transform_pts(pr2, translate=[0, 0.66, 0])
     b_rim.add_mesh(pr2, ir2, uvr2)
 
-    pc, ic, uvc = make_crystal(sides=8, radius=0.34, height_top=0.52, height_bot=0.22)
-    pc = transform_pts(pc, translate=[0, 0.46, 0])
+    pc, ic, uvc = make_crystal(sides=10, radius=0.32, height_top=0.38, height_bot=0.22, girdle=0.10)
+    pc = transform_pts(pc, translate=[0, 0.56, 0])
     b_core.add_mesh(pc, ic, uvc, flat=True)
 
     sc.add_part("siphon_shell", b_shell, m_shell)
@@ -1264,188 +1381,193 @@ def build_enemy_leech():
 
 
 def build_enemy_sentinel():
-    """Prism Sentinel: blackened-bronze & dark-mercury gyroscopic gimbal rings + molten-gold prism core."""
+    """Prism Sentinel: brushed-champagne & dark-mercury gyroscopic gimbal rings + pulsing refractive prism core."""
     sc = GlbScene()
-    m_bronze = sc.add_material("sentinel_bronze", (0.34, 0.22, 0.14, 1.0), metallic=0.92, roughness=0.22)
-    m_mercury = sc.add_material("sentinel_dark_mercury", (0.14, 0.13, 0.20, 1.0), metallic=0.94, roughness=0.18)
-    m_prism = sc.add_material("sentinel_prism", (1.0, 0.72, 0.22, 1.0), metallic=0.12, roughness=0.06,
-                              emissive=(1.0, 0.66, 0.14))
+    m_champ = sc.add_material("sentinel_champagne", (0.76, 0.72, 0.64, 1.0), metallic=0.94, roughness=0.18)
+    m_mercury = sc.add_material("sentinel_dark_mercury", (0.16, 0.19, 0.28, 1.0), metallic=0.95, roughness=0.15)
+    m_prism = sc.add_material("sentinel_prism", (0.48, 0.92, 1.0, 1.0), metallic=0.12, roughness=0.05,
+                              emissive=(0.32, 0.80, 1.0))
 
     b_outer = MeshBuilder()
     b_inner = MeshBuilder()
     b_core = MeshBuilder()
 
-    # Outer chamfered blackened-bronze gimbal ring + 4 sculpted trunnion spikes
-    p, idx, uv = make_torus_ring(major_r=0.96, minor_r=0.090, major_segs=36, minor_segs=8, bevel_aspect=1.45)
-    p = transform_pts(p, translate=[0, 0.48, 0])
+    p, idx, uv = make_torus_ring(major_r=1.00, minor_r=0.095, major_segs=36, minor_segs=8, bevel_aspect=1.45)
+    p = transform_pts(p, translate=[0, 0.52, 0])
     b_outer.add_mesh(p, idx, uv)
     for i in range(4):
         ang = i * math.pi / 2.0
-        pt, it, uvt = make_crystal(sides=4, radius=0.11, height_top=0.30, height_bot=0.12)
+        pt, it, uvt = make_crystal(sides=4, radius=0.12, height_top=0.34, height_bot=0.12)
         pt = transform_pts(pt, rot=rot_y(-ang) @ rot_z(-math.pi / 2),
-                           translate=[math.cos(ang) * 1.05, 0.48, math.sin(ang) * 1.05])
+                           translate=[math.cos(ang) * 1.10, 0.52, math.sin(ang) * 1.10])
         b_outer.add_mesh(pt, it, uvt, flat=True)
 
-    # Inner tilted orthogonal dark-mercury gimbal ring
-    p2, idx2, uv2 = make_torus_ring(major_r=0.70, minor_r=0.072, major_segs=32, minor_segs=8)
-    p2 = transform_pts(p2, rot=rot_x(math.pi * 0.34), translate=[0, 0.48, 0])
+    # Twin tilted optical vernier gimbal rings cradling a cut 10-faceted sapphire-diamond prism
+    p2, idx2, uv2 = make_torus_ring(major_r=0.74, minor_r=0.072, major_segs=36, minor_segs=8)
+    p2 = transform_pts(p2, rot=rot_x(math.pi * 0.34), translate=[0, 0.52, 0])
     b_inner.add_mesh(p2, idx2, uv2)
 
-    # Elongated 6-faceted blazing molten-gold prism bipyramid core
-    pc, ic, uvc = make_crystal(sides=6, radius=0.40, height_top=0.72, height_bot=0.54, girdle=0.12)
-    pc = transform_pts(pc, translate=[0, 0.48, 0])
+    p3, idx3, uv3 = make_torus_ring(major_r=0.58, minor_r=0.044, major_segs=32, minor_segs=8)
+    p3 = transform_pts(p3, rot=rot_x(-math.pi * 0.36) @ rot_z(0.55), translate=[0, 0.52, 0])
+    b_inner.add_mesh(p3, idx3, uv3)
+
+    pc, ic, uvc = make_crystal(sides=10, radius=0.38, height_top=0.66, height_bot=0.52, girdle=0.14)
+    pc = transform_pts(pc, translate=[0, 0.52, 0])
     b_core.add_mesh(pc, ic, uvc, flat=True)
 
-    sc.add_part("ring_outer", b_outer, m_bronze)
+    sc.add_part("ring_outer", b_outer, m_champ)
     sc.add_part("ring_inner", b_inner, m_mercury)
     sc.add_part("prism_core", b_core, m_prism)
     sc.write_glb(OUT_DIR / "enemy_sentinel.glb")
 
 
 def build_enemy_skimmer():
-    """Rival Skimmer: sleek blackened-obsidian & patinated-bronze Venetian stiletto catamaran + electric-violet core."""
+    """Rival Skimmer: dark-chrome obsidian stiletto catamaran + orbiting dark-chrome skimmer blades + violet core."""
     sc = GlbScene()
-    m_blade = sc.add_material("skimmer_obsidian", (0.09, 0.07, 0.13, 1.0), metallic=0.92, roughness=0.18)
-    m_bronze = sc.add_material("skimmer_bronze", (0.44, 0.28, 0.16, 1.0), metallic=0.92, roughness=0.22)
-    m_core = sc.add_material("skimmer_wake_core", (0.76, 0.36, 1.0, 1.0), metallic=0.1, roughness=0.08,
-                             emissive=(0.74, 0.28, 1.0))
+    m_blade = sc.add_material("skimmer_dark_chrome", (0.12, 0.14, 0.21, 1.0), metallic=0.95, roughness=0.14)
+    m_plat = sc.add_material("skimmer_platinum", (0.72, 0.76, 0.84, 1.0), metallic=0.94, roughness=0.18)
+    m_core = sc.add_material("skimmer_wake_core", (0.86, 0.36, 1.0, 1.0), metallic=0.10, roughness=0.06,
+                             emissive=(0.82, 0.28, 1.0))
 
     b_blade = MeshBuilder()
-    b_bronze = MeshBuilder()
+    b_plat = MeshBuilder()
+    b_orbit_blades = MeshBuilder()
     b_core = MeshBuilder()
 
-    # Twin razor obsidian pontoons (oriented nose toward +Z)
-    for sx in (-0.44, 0.44):
+    for sx in (-0.46, 0.46):
         hull_spine = [
-            [sx * 0.78, 0.08, -0.98],
-            [sx * 1.08, 0.16, -0.25],
-            [sx * 0.94, 0.14,  0.50],
-            [sx * 0.30, 0.05,  1.22],
+            [sx * 0.78, 0.08, -1.02],
+            [sx * 1.08, 0.17, -0.25],
+            [sx * 0.94, 0.15,  0.52],
+            [sx * 0.30, 0.05,  1.28],
         ]
-        ph, ih, uvh = make_tube(hull_spine, [0.065, 0.15, 0.115, 0.014], radial_segs=6)
+        ph, ih, uvh = make_tube(hull_spine, [0.068, 0.155, 0.12, 0.014], radial_segs=6)
         b_blade.add_mesh(ph, ih, uvh)
 
-    # Swept bridged bronze deck + stiletto needle prow
-    p, idx, uv = make_beveled_bar(length=1.10, width=0.46, height=0.10, bevel=0.024)
-    p = transform_pts(p, translate=[0.0, 0.24, -0.10])
-    b_bronze.add_mesh(p, idx, uv, flat=True)
+    p, idx, uv = make_beveled_bar(length=1.14, width=0.48, height=0.10, bevel=0.024)
+    p = transform_pts(p, translate=[0.0, 0.25, -0.10])
+    b_plat.add_mesh(p, idx, uv, flat=True)
 
     prow_spine = [
-        [0.0, 0.26, -0.70],
-        [0.0, 0.36,  0.05],
-        [0.0, 0.22,  0.84],
-        [0.0, 0.10,  1.38],
+        [0.0, 0.28, -0.72],
+        [0.0, 0.38,  0.05],
+        [0.0, 0.24,  0.88],
+        [0.0, 0.10,  1.44],
     ]
-    pp, ip, uvp = make_tube(prow_spine, [0.095, 0.16, 0.085, 0.012], radial_segs=6)
+    pp, ip, uvp = make_tube(prow_spine, [0.098, 0.165, 0.088, 0.012], radial_segs=6)
     b_blade.add_mesh(pp, ip, uvp)
 
-    # Swept dorsal stiletto tailfin
     fin_spine = [
-        [0.0, 0.30, -0.24],
-        [0.0, 0.62, -0.60],
-        [0.0, 0.80, -0.98],
+        [0.0, 0.32, -0.24],
+        [0.0, 0.66, -0.62],
+        [0.0, 0.86, -1.02],
     ]
-    pf, if_, uvf = make_tube(fin_spine, [0.068, 0.048, 0.014], radial_segs=6)
-    b_bronze.add_mesh(pf, if_, uvf)
+    pf, if_, uvf = make_tube(fin_spine, [0.070, 0.050, 0.014], radial_segs=6)
+    b_plat.add_mesh(pf, if_, uvf)
 
-    # Glowing electric-violet wake crystal at stern/bridge
-    pc, ic, uvc = make_crystal(sides=6, radius=0.23, height_top=0.36, height_bot=0.16)
-    pc = transform_pts(pc, rot=rot_x(-0.55), translate=[0.0, 0.38, -0.32])
+    # 3 orbiting dark-chrome skimmer scythe blades (animated in NewtonRenderer!)
+    for i in range(3):
+        ang = i * (2.0 * math.pi / 3.0)
+        ca, sa = math.cos(ang), math.sin(ang)
+        pb, ib, uvb = make_beveled_bar(length=0.68, width=0.11, height=0.036, bevel=0.008, taper=0.72)
+        pb = transform_pts(pb, rot=rot_y(-ang + math.pi * 0.5), translate=[ca * 1.05, 0.32, sa * 1.05])
+        b_orbit_blades.add_mesh(pb, ib, uvb, flat=True)
+
+    pc, ic, uvc = make_crystal(sides=6, radius=0.25, height_top=0.38, height_bot=0.18)
+    pc = transform_pts(pc, rot=rot_x(-0.55), translate=[0.0, 0.40, -0.32])
     b_core.add_mesh(pc, ic, uvc, flat=True)
 
     sc.add_part("twin_hulls", b_blade, m_blade)
-    sc.add_part("gold_bridge", b_bronze, m_bronze)
+    sc.add_part("gold_bridge", b_plat, m_plat)
+    sc.add_part("skimmer_blades", b_orbit_blades, m_blade)
     sc.add_part("wake_core", b_core, m_core)
     sc.write_glb(OUT_DIR / "enemy_skimmer.glb")
 
 
 def build_enemy_mite():
-    """Thermal Mite: blackened-obsidian volcanic beetle + dark-bronze armor + crimson-amber magma spines."""
+    """Thermal Mite: blackened-obsidian volcanic beetle + brushed-titanium alternating legs + amber-crimson spines."""
     sc = GlbScene()
-    m_armor = sc.add_material("mite_obsidian", (0.095, 0.065, 0.085, 1.0), metallic=0.86, roughness=0.24)
-    m_copper = sc.add_material("mite_bronze", (0.36, 0.19, 0.12, 1.0), metallic=0.90, roughness=0.24)
-    m_magma = sc.add_material("mite_magma", (1.0, 0.36, 0.14, 1.0), metallic=0.1, roughness=0.10,
-                              emissive=(1.0, 0.32, 0.12))
+    m_armor = sc.add_material("mite_obsidian", (0.10, 0.11, 0.15, 1.0), metallic=0.88, roughness=0.20)
+    m_titanium = sc.add_material("mite_titanium", (0.56, 0.58, 0.66, 1.0), metallic=0.92, roughness=0.22)
+    m_magma = sc.add_material("mite_magma", (1.0, 0.38, 0.16, 1.0), metallic=0.1, roughness=0.08,
+                              emissive=(1.0, 0.34, 0.12))
 
     b_armor = MeshBuilder()
-    b_legs = MeshBuilder()
+    b_legs_a = MeshBuilder()
+    b_legs_b = MeshBuilder()
     b_magma = MeshBuilder()
 
-    # Angular faceted volcanic obsidian carapace dome
     shell_prof = [
-        (0.01, 0.02), (0.70, 0.06), (0.84, 0.24), (0.68, 0.48), (0.36, 0.62), (0.01, 0.66)
+        (0.01, 0.02), (0.72, 0.06), (0.86, 0.25), (0.70, 0.50), (0.38, 0.64), (0.01, 0.68)
     ]
     p, idx, uv = make_lathe(shell_prof, segments=10, r_scale_fn=lambda t: 1.0 + 0.10 * math.cos(5 * t))
-    p = transform_pts(p, scale=[0.94, 0.90, 1.18])
+    p = transform_pts(p, scale=[0.96, 0.92, 1.20])
     b_armor.add_mesh(p, idx, uv, flat=True)
 
-    # 7 protruding incandescent magma crystal dorsal spines
     spine_specs = [
-        (0.0, 0.64, 0.0, 0.24, 0.52, 0.0, 0.0),
-        (0.38, 0.46, 0.28, 0.16, 0.40, 0.35, -0.42),
-        (-0.38, 0.46, 0.28, 0.16, 0.40, 0.35, 0.42),
-        (0.42, 0.44, -0.24, 0.16, 0.42, -0.35, -0.45),
-        (-0.42, 0.44, -0.24, 0.16, 0.42, -0.35, 0.45),
-        (0.0, 0.44, -0.60, 0.18, 0.46, -0.55, 0.0),
-        (0.0, 0.46, 0.58, 0.15, 0.36, 0.55, 0.0),
+        (0.0, 0.66, 0.0, 0.25, 0.55, 0.0, 0.0),
+        (0.38, 0.48, 0.28, 0.17, 0.42, 0.35, -0.42),
+        (-0.38, 0.48, 0.28, 0.17, 0.42, 0.35, 0.42),
+        (0.42, 0.46, -0.24, 0.17, 0.44, -0.35, -0.45),
+        (-0.42, 0.46, -0.24, 0.17, 0.44, -0.35, 0.45),
+        (0.0, 0.46, -0.62, 0.19, 0.48, -0.55, 0.0),
+        (0.0, 0.48, 0.60, 0.16, 0.38, 0.55, 0.0),
     ]
     for x, y, z, r, h, rx, rz in spine_specs:
         pc, ic, uvc = make_crystal(sides=5, radius=r, height_top=h, height_bot=0.14)
         pc = transform_pts(pc, rot=rot_x(rx) @ rot_z(rz), translate=[x, y, z])
         b_magma.add_mesh(pc, ic, uvc, flat=True)
 
-    # Twin forward pincer mandibles + 6 armored bronze beetle legs
     for sx in (-1, 1):
-        mand = [[sx * 0.26, 0.18, 0.68], [sx * 0.44, 0.16, 1.02], [sx * 0.16, 0.12, 1.22]]
-        pm, im, uvm = make_tube(mand, [0.085, 0.062, 0.016], radial_segs=6)
-        b_legs.add_mesh(pm, im, uvm)
-        for lz in (-0.36, 0.04, 0.42):
+        mand = [[sx * 0.26, 0.18, 0.70], [sx * 0.46, 0.16, 1.06], [sx * 0.16, 0.12, 1.26]]
+        pm, im, uvm = make_tube(mand, [0.088, 0.064, 0.016], radial_segs=6)
+        b_legs_a.add_mesh(pm, im, uvm)
+        for li, lz in enumerate((-0.38, 0.04, 0.44)):
             pl, il, uvl = make_curved_leg(
-                [sx * 0.52, 0.20, lz],
-                [sx * 0.88, 0.44, lz * 1.15],
-                [sx * 1.06, 0.26, lz * 1.3],
-                [sx * 1.10, 0.0, lz * 1.38],
-                r_start=0.075, r_mid=0.058, r_tip=0.018, steps=10
+                [sx * 0.54, 0.22, lz],
+                [sx * 0.92, 0.48, lz * 1.15],
+                [sx * 1.12, 0.28, lz * 1.32],
+                [sx * 1.18, 0.0, lz * 1.40],
+                r_start=0.078, r_mid=0.060, r_tip=0.018, steps=10
             )
-            b_legs.add_mesh(pl, il, uvl)
+            target_legs = b_legs_a if ((li + (0 if sx < 0 else 1)) % 2 == 0) else b_legs_b
+            target_legs.add_mesh(pl, il, uvl)
 
     sc.add_part("carapace", b_armor, m_armor)
-    sc.add_part("legs", b_legs, m_copper)
+    sc.add_part("legs_a", b_legs_a, m_titanium)
+    sc.add_part("legs_b", b_legs_b, m_titanium)
     sc.add_part("magma_spines", b_magma, m_magma)
     sc.write_glb(OUT_DIR / "enemy_mite.glb")
 
 
 # =============================================================================
-# 4. FIVE COLOSSAL BOSSES (RAZOR-SHARP HOROLOGICAL / OBSIDIAN SILHOUETTES)
+# 4. FIVE COLOSSAL BOSSES (CRISP OBSIDIAN / TITANIUM / CHAMPAGNE SILHOUETTES)
 # =============================================================================
 
 def build_boss_broodmother():
     """
     Act 1 Boss — The Capillary Broodmother:
-    Sculpted dark obsidian-and-burnished-bronze arachnid matriarch with 5 segmented
-    overlapping carapace plates, ornate dorsal brass crest, 8 multi-jointed curved
-    bronze legs with sharp scythe claws, and glowing ruby-amber optic cluster.
-    ZERO pale white dumpling!
+    Sculpted dark obsidian-and-brushed-titanium arachnid matriarch with champagne filigree crest,
+    8 multi-jointed curved legs with sharp scythe claws, and glowing ruby-crimson optic cluster.
     """
     sc = GlbScene()
-    m_obsidian = sc.add_material("boss_obsidian", (0.075, 0.052, 0.105, 1.0), metallic=0.88, roughness=0.20)
-    m_bronze = sc.add_material("boss_burnished_bronze", (0.48, 0.28, 0.14, 1.0), metallic=0.92, roughness=0.22)
-    m_brass = sc.add_material("boss_dorsal_brass", (0.76, 0.52, 0.22, 1.0), metallic=0.95, roughness=0.18)
-    m_core = sc.add_material("boss_ruby_amber", (1.0, 0.24, 0.34, 1.0), metallic=0.15, roughness=0.06,
-                             emissive=(1.0, 0.22, 0.32))
+    m_obsidian = sc.add_material("boss_obsidian", (0.05, 0.06, 0.10, 1.0), metallic=0.88, roughness=0.22)
+    m_titanium = sc.add_material("boss_titanium", (0.34, 0.38, 0.45, 1.0), metallic=0.90, roughness=0.26)
+    m_champ = sc.add_material("boss_champagne", (0.64, 0.54, 0.38, 1.0), metallic=0.92, roughness=0.22)
+    m_core = sc.add_material("boss_ruby_amber", (1.0, 0.24, 0.36, 1.0), metallic=0.15, roughness=0.06,
+                             emissive=(1.0, 0.20, 0.34))
 
     b_body = MeshBuilder()
-    b_bronze = MeshBuilder()
-    b_brass = MeshBuilder()
+    b_ti = MeshBuilder()
+    b_champ = MeshBuilder()
     b_core = MeshBuilder()
 
-    # 5 overlapping segmented obsidian carapace tergite armor plates along tapered spine
     tergites = [
-        (0.46, 0.34, 0.58, 0.44, 0.52, 0.14),   # armored cephalothorax brow
-        (0.04, 0.42, 0.68, 0.52, 0.46, 0.04),   # waist thorax bridge
-        (-0.34, 0.48, 0.86, 0.62, 0.58, -0.06), # main dorsal plate 1
-        (-0.78, 0.46, 0.78, 0.56, 0.56, -0.18), # dorsal plate 2
-        (-1.18, 0.36, 0.50, 0.40, 0.50, -0.32), # tapered spinneret tail plate
+        (0.46, 0.34, 0.58, 0.44, 0.52, 0.14),
+        (0.04, 0.42, 0.68, 0.52, 0.46, 0.04),
+        (-0.34, 0.48, 0.86, 0.62, 0.58, -0.06),
+        (-0.78, 0.46, 0.78, 0.56, 0.56, -0.18),
+        (-1.18, 0.36, 0.50, 0.40, 0.50, -0.32),
     ]
     for zc, yc, rx, ry, rz, pitch in tergites:
         plate_prof = [
@@ -1455,12 +1577,10 @@ def build_boss_broodmother():
         p = transform_pts(p, rot=rot_x(pitch), scale=[rx, ry, rz], translate=[0, yc, zc])
         b_body.add_mesh(p, idx, uv, flat=True)
 
-        # Recessed bronze armor trim band beneath each tergite edge
         tr, itr, uvtr = make_torus_ring(major_r=rx * 0.82, minor_r=0.036, major_segs=24, minor_segs=6)
         tr = transform_pts(tr, rot=rot_x(pitch), scale=[1.0, 1.0, rz / max(rx, 0.1)], translate=[0, yc + 0.04, zc])
-        b_bronze.add_mesh(tr, itr, uvtr)
+        b_ti.add_mesh(tr, itr, uvtr)
 
-    # Ornate dorsal brass filigree crown crest & vaulted horological spine ridge
     crest_spine = [
         [0.0, 0.62,  0.62],
         [0.0, 0.94,  0.18],
@@ -1469,9 +1589,8 @@ def build_boss_broodmother():
         [0.0, 0.62, -1.28],
     ]
     pk, ik, uvk = make_tube(crest_spine, [0.048, 0.075, 0.085, 0.068, 0.025], radial_segs=6)
-    b_brass.add_mesh(pk, ik, uvk)
+    b_champ.add_mesh(pk, ik, uvk)
 
-    # 5 arched dorsal brass crown ribs fanning vertically like Venetian clockwork filigree
     for i, (zr, hr, wr) in enumerate([
         (0.32, 0.88, 0.44), (0.0, 1.08, 0.58), (-0.36, 1.18, 0.68), (-0.72, 1.04, 0.56), (-1.04, 0.82, 0.38)
     ]):
@@ -1483,14 +1602,12 @@ def build_boss_broodmother():
             [wr, 0.48, zr],
         ]
         pr, ir, uvr = make_tube(rib_pts, [0.026, 0.038, 0.046, 0.038, 0.026], radial_segs=6)
-        b_brass.add_mesh(pr, ir, uvr)
+        b_champ.add_mesh(pr, ir, uvr)
 
-    # Ornate tilted brass halo collar crowning the Broodmother's thorax
     ph, ih, uvh = make_torus_ring(major_r=0.76, minor_r=0.048, major_segs=36, minor_segs=8, bevel_aspect=1.4)
     ph = transform_pts(ph, rot=rot_x(0.32), translate=[0, 0.86, -0.18])
-    b_brass.add_mesh(ph, ih, uvh)
+    b_champ.add_mesh(ph, ih, uvh)
 
-    # Glowing 7-eye ruby-amber crescent optic cluster + dorsal spinneret jewel core
     for ex, ey, ez, er in [
         (0.0,   0.58, 0.88, 0.16),
         (-0.22, 0.54, 0.82, 0.11),
@@ -1504,17 +1621,23 @@ def build_boss_broodmother():
         pe = transform_pts(pe, rot=rot_x(0.75), translate=[ex, ey, ez])
         b_core.add_mesh(pe, ie, uve, flat=True)
 
-    # Dorsal ruby-amber filament furnace heart nested inside the brass crest
-    pc, ic, uvc = make_crystal(sides=8, radius=0.30, height_top=0.46, height_bot=0.22)
-    pc = transform_pts(pc, translate=[0, 1.06, -0.36])
-    b_core.add_mesh(pc, ic, uvc, flat=True)
+    # Recessed machined optical iris aperture collar housing the Broodmother's dorsal ruby prism lens
+    piris, iiris, uviris = make_torus_ring(major_r=0.36, minor_r=0.056, major_segs=32, minor_segs=8, bevel_aspect=1.35)
+    piris = transform_pts(piris, translate=[0, 1.02, -0.36])
+    b_champ.add_mesh(piris, iiris, uviris)
 
-    # 8 multi-jointed curved burnished-bronze legs with flanged knee spurs & sharp scythe claws + twin chelicerae
+    # Recessed smooth blown-glass dichroic ruby optical cabochon lens nested inside the machined iris collar
+    ruby_prof = [
+        (0.01, -0.10), (0.24, -0.06), (0.30, 0.04), (0.27, 0.14), (0.18, 0.21), (0.08, 0.24), (0.01, 0.25)
+    ]
+    pc, ic, uvc = make_lathe(ruby_prof, segments=32)
+    pc = transform_pts(pc, translate=[0, 1.02, -0.36])
+    b_core.add_mesh(pc, ic, uvc, flat=False)
+
     for side in (-1, 1):
-        # Twin curved obsidian-and-bronze chelicera fangs
         fang = [[side * 0.24, 0.34, 0.82], [side * 0.46, 0.28, 1.24], [side * 0.16, 0.06, 1.46]]
         pf, if_, uvf = make_tube(fang, [0.105, 0.074, 0.016], radial_segs=8)
-        b_bronze.add_mesh(pf, if_, uvf)
+        b_ti.add_mesh(pf, if_, uvf)
 
         for li, z_ang in enumerate([-0.72, -0.26, 0.20, 0.68]):
             reach = 1.78 + (0.20 if li in (1, 2) else 0.0)
@@ -1523,7 +1646,6 @@ def build_boss_broodmother():
             knee_y = 1.32 + (0.12 if li in (1, 2) else 0.0)
             knee_z = 0.14 + sa * 0.82
 
-            # Main articulated curved bronze leg
             pl, il, uvl = make_curved_leg(
                 [side * 0.42, 0.46, 0.18 + sa * 0.36],
                 [knee_x, knee_y, knee_z],
@@ -1531,42 +1653,39 @@ def build_boss_broodmother():
                 [side * (reach * ca), 0.0, sa * reach],
                 r_start=0.11, r_mid=0.084, r_tip=0.018, steps=18
             )
-            b_bronze.add_mesh(pl, il, uvl)
+            b_ti.add_mesh(pl, il, uvl)
 
-            # Sharp beveled obsidian knee armor spur cresting each joint
             ps, is_, uvs = make_crystal(sides=4, radius=0.09, height_top=0.28, height_bot=0.12)
             ps = transform_pts(ps, rot=rot_z(-side * 0.45), translate=[knee_x * 0.94, knee_y * 0.86, knee_z * 0.92])
             b_body.add_mesh(ps, is_, uvs, flat=True)
 
-            # Sharp curved brass scythe claw blade at tarsus tip
             claw_pts = [
                 [side * (reach * ca * 0.92), 0.20, sa * reach * 0.94],
                 [side * (reach * ca * 1.03), 0.06, sa * reach * 1.03],
                 [side * (reach * ca * 0.98), -0.02, sa * reach * 0.98],
             ]
             pcl, icl, uvcl = make_tube(claw_pts, [0.042, 0.026, 0.008], radial_segs=6)
-            b_brass.add_mesh(pcl, icl, uvcl)
+            b_champ.add_mesh(pcl, icl, uvcl)
 
     sc.add_part("body", b_body, m_obsidian)
-    sc.add_part("legs", b_bronze, m_bronze)
-    sc.add_part("crest_brass", b_brass, m_brass)
+    sc.add_part("legs", b_ti, m_titanium)
+    sc.add_part("crest_brass", b_champ, m_champ)
     sc.add_part("core", b_core, m_core)
     sc.write_glb(OUT_DIR / "boss_broodmother.glb")
 
 
 def build_boss_helios():
-    """Act 2 Boss — Helios Refract: Blackened-Bronze & Obsidian Clockwork Kaleidoscope + Molten Gold Core."""
+    """Act 2 Boss — Helios Refract: Satin-Champagne & Obsidian Clockwork Kaleidoscope + Solar Prism Core."""
     sc = GlbScene()
-    m_obsidian = sc.add_material("helios_obsidian", (0.09, 0.07, 0.13, 1.0), metallic=0.88, roughness=0.20)
-    m_bronze = sc.add_material("helios_bronze", (0.46, 0.30, 0.16, 1.0), metallic=0.94, roughness=0.20)
-    m_sun = sc.add_material("helios_sun_core", (1.0, 0.72, 0.18, 1.0), metallic=0.12, roughness=0.06,
-                            emissive=(1.0, 0.66, 0.12))
+    m_obsidian = sc.add_material("helios_obsidian", (0.09, 0.10, 0.16, 1.0), metallic=0.90, roughness=0.18)
+    m_champ = sc.add_material("helios_champagne", (0.82, 0.74, 0.58, 1.0), metallic=0.94, roughness=0.18)
+    m_sun = sc.add_material("helios_sun_core", (1.0, 0.78, 0.30, 1.0), metallic=0.12, roughness=0.05,
+                            emissive=(1.0, 0.72, 0.22))
 
     b_outer = MeshBuilder()
     b_inner = MeshBuilder()
     b_core = MeshBuilder()
 
-    # Outer horizontal blackened-bronze solar astrolabe ring + 12 sculpted obsidian-and-bronze sun-ray blades
     p, idx, uv = make_torus_ring(major_r=1.34, minor_r=0.10, major_segs=48, minor_segs=8, bevel_aspect=1.45)
     p = transform_pts(p, translate=[0, 0.78, 0])
     b_outer.add_mesh(p, idx, uv)
@@ -1578,7 +1697,6 @@ def build_boss_helios():
         pr = transform_pts(pr, rot=rot_y(-ang), translate=[math.cos(ang) * r_center, 0.78, math.sin(ang) * r_center])
         b_outer.add_mesh(pr, ir, uvr, flat=True)
 
-    # Two nested counter-tilted dark-obsidian kaleidoscope gimbal rings
     r1, i1, uv1 = make_torus_ring(major_r=1.04, minor_r=0.082, major_segs=40, minor_segs=8)
     r1 = transform_pts(r1, rot=rot_x(0.65) @ rot_z(0.35), translate=[0, 0.78, 0])
     b_inner.add_mesh(r1, i1, uv1)
@@ -1587,45 +1705,62 @@ def build_boss_helios():
     r2 = transform_pts(r2, rot=rot_x(-0.78) @ rot_z(-0.42), translate=[0, 0.78, 0])
     b_inner.add_mesh(r2, i2, uv2)
 
-    # Blazing molten-gold solar diamond core + 6 orbital prism lenses
-    pc, ic, uvc = make_crystal(sides=10, radius=0.52, height_top=0.76, height_bot=0.66, girdle=0.16)
+    # Recessed multi-tiered obsidian & champagne optical iris housing around Helios's central prism lens
+    cradle_prof = [
+        (0.32, 0.56), (0.58, 0.64), (0.64, 0.78), (0.56, 0.90),
+        (0.46, 0.94), (0.38, 0.86), (0.36, 0.72), (0.32, 0.56)
+    ]
+    pcr, icr, uvcr = make_lathe(cradle_prof, segments=24)
+    b_inner.add_mesh(pcr, icr, uvcr)
+
+    # 8 precision iris shutter blades framing the recessed dichroic solar prism
+    for i in range(8):
+        ang = i * math.pi / 4.0
+        ca, sa = math.cos(ang), math.sin(ang)
+        pbl, ibl, uvbl = make_beveled_bar(length=0.26, width=0.095, height=0.042, bevel=0.010, taper=0.35)
+        pbl = transform_pts(pbl, rot=rot_y(-ang + 0.52), translate=[ca * 0.44, 0.92, sa * 0.44])
+        b_outer.add_mesh(pbl, ibl, uvbl, flat=True)
+
+    # Smooth high-subdivision blown-glass solar dichroic optical lens recessed inside the 8-blade iris
+    lens_prof = [
+        (0.01, -0.22), (0.24, -0.16), (0.35, 0.0), (0.32, 0.16), (0.21, 0.28), (0.09, 0.34), (0.01, 0.35)
+    ]
+    pc, ic, uvc = make_lathe(lens_prof, segments=40)
     pc = transform_pts(pc, translate=[0, 0.78, 0])
-    b_core.add_mesh(pc, ic, uvc, flat=True)
+    b_core.add_mesh(pc, ic, uvc, flat=False)
     for i in range(6):
         ang = i * math.pi / 3.0
-        pf, if_, uvf = make_crystal(sides=4, radius=0.15, height_top=0.34, height_bot=0.22)
+        pf, if_, uvf = make_crystal(sides=8, radius=0.09, height_top=0.28, height_bot=0.18)
         pf = transform_pts(pf, rot=rot_y(ang) @ rot_z(0.45),
-                           translate=[math.cos(ang) * 0.88, 0.78, math.sin(ang) * 0.88])
-        b_core.add_mesh(pf, if_, uvf, flat=True)
+                           translate=[math.cos(ang) * 0.90, 0.78, math.sin(ang) * 0.90])
+        b_core.add_mesh(pf, if_, uvf, flat=False)
 
-    sc.add_part("ring_outer", b_outer, m_bronze)
+    sc.add_part("ring_outer", b_outer, m_champ)
     sc.add_part("ring_inner", b_inner, m_obsidian)
     sc.add_part("core", b_core, m_sun)
     sc.write_glb(OUT_DIR / "boss_helios.glb")
 
 
 def build_boss_lung():
-    """Act 3 Boss — The Glassblower's Lung: Blackened-Iron & Patinated-Bronze Furnace Bellows Construct."""
+    """Act 3 Boss — The Glassblower's Lung: Dark-Titanium & Satin-Slate Furnace Bellows Construct."""
     sc = GlbScene()
-    m_iron = sc.add_material("lung_obsidian_iron", (0.10, 0.08, 0.12, 1.0), metallic=0.88, roughness=0.26)
-    m_bronze = sc.add_material("lung_patinated_bronze", (0.42, 0.24, 0.14, 1.0), metallic=0.92, roughness=0.24)
-    m_kiln = sc.add_material("lung_molten", (1.0, 0.34, 0.12, 1.0), metallic=0.1, roughness=0.08,
-                             emissive=(1.0, 0.28, 0.10))
+    m_iron = sc.add_material("lung_obsidian_iron", (0.11, 0.12, 0.17, 1.0), metallic=0.90, roughness=0.22)
+    m_ti = sc.add_material("lung_titanium", (0.58, 0.62, 0.68, 1.0), metallic=0.92, roughness=0.22)
+    m_kiln = sc.add_material("lung_molten", (1.0, 0.36, 0.14, 1.0), metallic=0.1, roughness=0.08,
+                             emissive=(1.0, 0.30, 0.12))
 
     b_iron = MeshBuilder()
-    b_bronze = MeshBuilder()
+    b_ti = MeshBuilder()
     b_kiln = MeshBuilder()
 
-    # Pleated glassblower's bellows drum (deep accordion ribs)
     drum_prof = [
         (0.01, 0.0), (0.76, 0.04), (0.96, 0.18), (0.74, 0.32),
         (1.00, 0.48), (0.76, 0.64), (0.98, 0.80), (0.74, 0.96),
         (0.56, 1.12), (0.34, 1.20), (0.01, 1.20)
     ]
     p, idx, uv = make_lathe(drum_prof, segments=32)
-    b_bronze.add_mesh(p, idx, uv)
+    b_ti.add_mesh(p, idx, uv)
 
-    # 3 heavy riveted blackened-iron furnace hoops + 8 vertical grate buttresses
     for hy in (0.18, 0.50, 0.82):
         pr, ir, uvr = make_torus_ring(major_r=1.00, minor_r=0.056, major_segs=32, minor_segs=8)
         pr = transform_pts(pr, translate=[0, hy, 0])
@@ -1637,7 +1772,6 @@ def build_boss_lung():
         pg = transform_pts(pg, rot=rot_y(-ang), translate=[math.cos(ang) * 0.98, 0.54, math.sin(ang) * 0.98])
         b_iron.add_mesh(pg, ig, uvg, flat=True)
 
-    # 4 flared exhaust bellows nozzles at 90 degrees
     for i in range(4):
         ang = i * math.pi / 2.0 + math.pi / 4.0
         ca, sa = math.cos(ang), math.sin(ang)
@@ -1652,13 +1786,21 @@ def build_boss_lung():
         pk = transform_pts(pk, rot=rot_y(-ang) @ rot_z(-1.1), translate=[ca * 1.46, 0.44, sa * 1.46])
         b_kiln.add_mesh(pk, ik, uvk, flat=True)
 
-    # Blazing furnace crown core erupting out the top flue
-    pc, ic, uvc = make_crystal(sides=8, radius=0.46, height_top=0.72, height_bot=0.26)
-    pc = transform_pts(pc, translate=[0, 1.20, 0])
-    b_kiln.add_mesh(pc, ic, uvc, flat=True)
+    # Recessed furnace iris collar around the Lung's molten core prism
+    pfcol, ifcol, uvfcol = make_torus_ring(major_r=0.44, minor_r=0.068, major_segs=28, minor_segs=8, bevel_aspect=1.2)
+    pfcol = transform_pts(pfcol, translate=[0, 1.16, 0])
+    b_iron.add_mesh(pfcol, ifcol, uvfcol)
+
+    # Smooth blown-glass furnace dome core nested inside the blackened-iron iris collar
+    kiln_prof = [
+        (0.01, -0.14), (0.28, -0.08), (0.36, 0.06), (0.31, 0.22), (0.19, 0.34), (0.08, 0.40), (0.01, 0.42)
+    ]
+    pc, ic, uvc = make_lathe(kiln_prof, segments=36)
+    pc = transform_pts(pc, translate=[0, 1.18, 0])
+    b_kiln.add_mesh(pc, ic, uvc, flat=False)
 
     sc.add_part("furnace_iron", b_iron, m_iron)
-    sc.add_part("bellows_copper", b_bronze, m_bronze)
+    sc.add_part("bellows_copper", b_ti, m_ti)
     sc.add_part("core", b_kiln, m_kiln)
     sc.write_glb(OUT_DIR / "boss_lung.glb")
 
@@ -1666,34 +1808,34 @@ def build_boss_lung():
 def build_boss_sovereign():
     """
     Act 4 Boss — The Rival Sovereign:
-    Ornate blackened-gold Venetian astrolabe-crown & twin crossed calligraphic
-    stylus blades orbiting a faceted dark velvet obsidian void-gem.
-    ZERO primitive white octahedron + cones!
+    Satin-champagne astrolabe-crown & twin crossed dark-chrome calligraphic stylus blades
+    orbiting a faceted dark velvet obsidian void-gem.
     """
     sc = GlbScene()
-    m_void_gem = sc.add_material("sov_velvet_void", (0.045, 0.028, 0.085, 1.0), metallic=0.92, roughness=0.12)
-    m_black_gold = sc.add_material("sov_blackened_gold", (0.56, 0.39, 0.16, 1.0), metallic=0.95, roughness=0.18)
-    m_dark_bronze = sc.add_material("sov_dark_bronze", (0.20, 0.14, 0.16, 1.0), metallic=0.90, roughness=0.22)
-    m_core = sc.add_material("sov_violet_rune", (0.76, 0.38, 1.0, 1.0), metallic=0.12, roughness=0.06,
-                             emissive=(0.74, 0.28, 1.0))
+    m_void_gem = sc.add_material("sov_velvet_void", (0.045, 0.045, 0.095, 1.0), metallic=0.90, roughness=0.16)
+    m_champ = sc.add_material("sov_champagne_gold", (0.62, 0.54, 0.38, 1.0), metallic=0.92, roughness=0.22)
+    m_dark_chrome = sc.add_material("sov_dark_chrome", (0.16, 0.19, 0.26, 1.0), metallic=0.90, roughness=0.22)
+    m_core = sc.add_material("sov_violet_rune", (0.78, 0.40, 1.0, 1.0), metallic=0.12, roughness=0.06,
+                             emissive=(0.76, 0.30, 1.0))
 
     b_gem = MeshBuilder()
     b_crown = MeshBuilder()   # ring_outer: ornate Venetian astrolabe-crown
     b_blades = MeshBuilder()  # ring_inner: twin crossed calligraphic stylus blades
     b_core = MeshBuilder()    # core: electric-violet rune equator & nib flames
 
-    # Central dark velvet obsidian void-gem (elongated 10-faceted Venetian tear-gem)
+    # Smooth sculpted obsidian-velvet tear-drop optical lens core (high subdivision, zero low-poly facets!)
     gem_prof = [
-        (0.005, 0.12),
-        (0.28,  0.34),
-        (0.48,  0.66),
-        (0.52,  0.86),
-        (0.38,  1.14),
-        (0.16,  1.38),
-        (0.005, 1.54),
+        (0.01, 0.14),
+        (0.24, 0.30),
+        (0.44, 0.56),
+        (0.50, 0.80),
+        (0.44, 1.04),
+        (0.28, 1.28),
+        (0.11, 1.44),
+        (0.01, 1.50),
     ]
-    pg, ig, uvg = make_lathe(gem_prof, segments=10, r_scale_fn=lambda t: 1.0 + 0.06 * math.cos(5 * t))
-    b_gem.add_mesh(pg, ig, uvg, flat=True)
+    pg, ig, uvg = make_lathe(gem_prof, segments=40)
+    b_gem.add_mesh(pg, ig, uvg, flat=False)
 
     # Ornate blackened-gold meridian filigree cage hugging the velvet void-gem
     for i in range(4):
@@ -1773,69 +1915,109 @@ def build_boss_sovereign():
         pnib += tip_off
         b_core.add_mesh(pnib, inib, uvnib, flat=True)
 
-    # Glowing electric-violet equatorial rune ring + crown apex star around the dark velvet void-gem
+    # Glowing electric-violet equatorial rune ring + recessed optical crown collar around the dark velvet void-gem
     rh, ih, uvh = make_torus_ring(major_r=0.60, minor_r=0.032, major_segs=36, minor_segs=8)
     rh = transform_pts(rh, translate=[0, 0.84, 0])
     b_core.add_mesh(rh, ih, uvh)
-    pstar, istar, uvstar = make_crystal(sides=6, radius=0.18, height_top=0.36, height_bot=0.18)
-    pstar = transform_pts(pstar, translate=[0, 1.62, 0])
+
+    rcol, icol, uvcol = make_torus_ring(major_r=0.30, minor_r=0.048, major_segs=28, minor_segs=8)
+    rcol = transform_pts(rcol, translate=[0, 1.48, 0])
+    b_crown.add_mesh(rcol, icol, uvcol)
+
+    pstar, istar, uvstar = make_crystal(sides=10, radius=0.20, height_top=0.34, height_bot=0.18, girdle=0.08)
+    pstar = transform_pts(pstar, translate=[0, 1.54, 0])
     b_core.add_mesh(pstar, istar, uvstar, flat=True)
 
     sc.add_part("void_gem", b_gem, m_void_gem)
-    sc.add_part("ring_outer", b_crown, m_black_gold)
-    sc.add_part("ring_inner", b_blades, m_dark_bronze)
+    sc.add_part("ring_outer", b_crown, m_champ)
+    sc.add_part("ring_inner", b_blades, m_dark_chrome)
     sc.add_part("core", b_core, m_core)
     sc.write_glb(OUT_DIR / "boss_sovereign.glb")
 
 
 def build_boss_absolute_zero():
-    """Act 5 Final Boss — NEWTON BLACK: Absolute Zero Pitch-Obsidian Singularity & Electric-Violet Corona."""
+    """
+    Act 5 Final Boss — NEWTON BLACK:
+    Terrifying 3D Event Horizon Gravitational Funnel plunging DOWN into the liquid membrane,
+    crowned by a razor-smooth pitch-black Singularity Sphere, inclined 3D orbital accretion shards,
+    and cantilevered blackened-platinum relativistic lens rings (ZERO flat 2D Saturn clipart!).
+    """
     sc = GlbScene()
-    m_void = sc.add_material("zero_obsidian", (0.035, 0.024, 0.065, 1.0), metallic=0.94, roughness=0.10)
-    m_dark_plat = sc.add_material("zero_blackened_platinum", (0.18, 0.16, 0.24, 1.0), metallic=0.96, roughness=0.16)
-    m_halo = sc.add_material("zero_uv_halo", (0.74, 0.42, 1.0, 1.0), metallic=0.1, roughness=0.05,
-                             emissive=(0.72, 0.34, 1.0))
+    m_void = sc.add_material("zero_obsidian", (0.02, 0.02, 0.04, 1.0), metallic=0.94, roughness=0.08)
+    m_dark_plat = sc.add_material("zero_blackened_platinum", (0.16, 0.18, 0.26, 1.0), metallic=0.96, roughness=0.16)
+    m_halo = sc.add_material("zero_uv_halo", (0.76, 0.52, 1.0, 1.0), metallic=0.15, roughness=0.06,
+                             emissive=(0.68, 0.42, 1.0))
 
     b_void = MeshBuilder()
     b_outer = MeshBuilder()
     b_inner = MeshBuilder()
     b_halo = MeshBuilder()
 
-    # Central faceted pitch-obsidian singularity prism
-    pc, ic, uvc = make_crystal(sides=12, radius=0.68, height_top=0.92, height_bot=0.74, girdle=0.22)
-    pc = transform_pts(pc, translate=[0, 0.88, 0])
-    b_void.add_mesh(pc, ic, uvc, flat=True)
+    # High-subdivision razor-smooth Event Horizon Singularity Sphere hovering at y = 0.94
+    sing_prof = []
+    for k in range(21):
+        phi = -math.pi * 0.5 + (k / 20.0) * math.pi
+        rr = max(0.004, 0.64 * math.cos(phi))
+        yy = 0.62 * math.sin(phi)
+        sing_prof.append((rr, yy))
+    pc, ic, uvc = make_lathe(sing_prof, segments=48)
+    pc = transform_pts(pc, translate=[0, 0.94, 0])
+    b_void.add_mesh(pc, ic, uvc, flat=False)
 
-    # 8 cantilevered obsidian cathedral obelisk spires pointing radially inward
-    for i in range(8):
-        ang = i * math.pi / 4.0
+    # Deep 3D Warped Gravitational Vortex Funnel plunging DOWN into the liquid membrane (y = +0.34 -> -0.42)
+    funnel_prof = [
+        (1.48,  0.26),
+        (1.16,  0.14),
+        (0.84, -0.02),
+        (0.56, -0.22),
+        (0.32, -0.44),
+        (0.28, -0.44),
+        (0.50, -0.24),
+        (0.78, -0.05),
+        (1.10,  0.10),
+        (1.44,  0.21),
+    ]
+    pf, if_, uvf = make_lathe(funnel_prof, segments=48, closed_profile=True)
+    b_outer.add_mesh(pf, if_, uvf, flat=False)
+
+    # 16 Staggered 3D Inclined Orbital Accretion Shards spiraling around the singularity in dramatic 3D perspective!
+    for i in range(16):
+        ang = i * (2.0 * math.pi / 16.0)
         ca, sa = math.cos(ang), math.sin(ang)
-        spire, is_, uvs = make_crystal(sides=4, radius=0.18, height_top=0.80, height_bot=0.24)
-        spire = transform_pts(spire, rot=rot_y(-ang) @ rot_z(1.18),
-                              translate=[ca * 1.50, 0.74, sa * 1.50])
-        b_void.add_mesh(spire, is_, uvs, flat=True)
+        rad = 1.08 + (i % 3) * 0.24
+        yy = 0.62 + math.sin(ang * 2.0 + 0.4) * 0.34 + (i % 2) * 0.14
+        shard_len = 0.34 + (i % 3) * 0.12
+        ps, is_, uvs = make_crystal(sides=4, radius=0.075, height_top=shard_len, height_bot=0.14)
+        ps = transform_pts(ps, rot=rot_y(-ang + 0.35) @ rot_z(1.22 + (i % 2) * 0.25),
+                           translate=[ca * rad, yy, sa * rad])
+        (b_inner if i % 2 == 0 else b_outer).add_mesh(ps, is_, uvs, flat=True)
 
-    # 3 nested blackened-platinum / electric-violet event-horizon rings
-    r1, i1, uv1 = make_torus_ring(major_r=1.56, minor_r=0.072, major_segs=48, minor_segs=8, bevel_aspect=1.5)
-    r1 = transform_pts(r1, translate=[0, 0.85, 0])
+    # 2 Steeply Inclined Relativistic Accretion Gyro-Rings (dramatic oblique 3D cross-silhouette)
+    r1, i1, uv1 = make_torus_ring(major_r=1.46, minor_r=0.054, major_segs=48, minor_segs=8, bevel_aspect=1.4)
+    r1 = transform_pts(r1, rot=rot_x(0.42) @ rot_z(-0.24), translate=[0, 0.88, 0])
     b_outer.add_mesh(r1, i1, uv1)
 
-    r2, i2, uv2 = make_torus_ring(major_r=1.20, minor_r=0.062, major_segs=42, minor_segs=8)
-    r2 = transform_pts(r2, rot=rot_x(0.85) @ rot_z(0.32), translate=[0, 0.88, 0])
+    r2, i2, uv2 = make_torus_ring(major_r=1.14, minor_r=0.048, major_segs=42, minor_segs=8)
+    r2 = transform_pts(r2, rot=rot_x(-0.88) @ rot_z(0.48), translate=[0, 0.92, 0])
     b_inner.add_mesh(r2, i2, uv2)
 
-    r3, i3, uv3 = make_torus_ring(major_r=0.98, minor_r=0.046, major_segs=40, minor_segs=8)
-    r3 = transform_pts(r3, rot=rot_x(-0.75) @ rot_z(-0.55), translate=[0, 0.88, 0])
-    b_halo.add_mesh(r3, i3, uv3)
-
-    rh, ih, uvh = make_torus_ring(major_r=1.34, minor_r=0.030, major_segs=48, minor_segs=8)
-    rh = transform_pts(rh, translate=[0, 0.85, 0])
+    # Glowing relativistic photon-sphere ring grazing the singularity
+    rh, ih, uvh = make_torus_ring(major_r=0.86, minor_r=0.026, major_segs=48, minor_segs=8)
+    rh = transform_pts(rh, rot=rot_x(0.68) @ rot_z(-0.42), translate=[0, 0.94, 0])
     b_halo.add_mesh(rh, ih, uvh)
+
+    # Blazing 3D Tilted Relativistic White-Gold Accretion Disk wrapping around the singularity!
+    b_disk = MeshBuilder()
+    disk_prof = [(0.74, 0.0), (1.02, 0.022), (1.42, 0.012), (1.88, 0.0), (1.42, -0.012), (1.02, -0.022)]
+    pdk, idk, uvdk = make_lathe(disk_prof, segments=64, closed_profile=True, uv_u_scale=1.0)
+    pdk = transform_pts(pdk, rot=rot_x(0.42) @ rot_z(-0.24), translate=[0, 0.92, 0])
+    b_disk.add_mesh(pdk, idk, uvdk, flat=False)
 
     sc.add_part("singularity", b_void, m_void)
     sc.add_part("ring_outer", b_outer, m_dark_plat)
     sc.add_part("ring_inner", b_inner, m_dark_plat)
     sc.add_part("core", b_halo, m_halo)
+    sc.add_part("accretion_disk", b_disk, m_halo)
     sc.write_glb(OUT_DIR / "boss_absolute_zero.glb")
 
 

@@ -38,21 +38,80 @@ import type {
   ThemeId,
   Vec2,
 } from '../contracts/types';
+import { AudioEngine } from '../audio/AudioEngine';
 import { SoapFilmField } from '../sim/fluidField';
 import {
   compileReagentStats,
   computeChamberStars,
   computeShredPoints,
+  detectActiveSynergies,
+  getSynergyPartners,
   type CompiledPhysicsStats,
 } from '../sim/reagentMath';
 import {
+  getDailyBestScore as readDailyBestScore,
+  isChamberUnlocked as checkChamberUnlocked,
   loadSaveData,
   mergeAudioSettings,
   persistSaveData,
+  recordDailyScore,
   setSaveQualityPreference,
 } from '../sim/saveStore';
 
-const LOCAL_BUILD_ID = 'nb-20261227-001';
+const LOCAL_BUILD_ID = 'nb-20261227-002';
+
+export interface GameplayRenderFrameData extends RenderFrameData {
+  cameraPunch?: number;
+  cameraZoom?: number;
+  chainBloom?: number;
+  hitstopActive?: boolean;
+  onboardingStep?: 0 | 1 | 2 | 3 | 4;
+  onboardingTarget?: Vec2 | null;
+  onboardingPathEnd?: Vec2 | null;
+  resonance?: number;
+  overdriveActive?: boolean;
+  zoneActive?: boolean;
+  feverProgress?: number;
+  actIndex?: number;
+  combo?: number;
+  focalSpot?: { x: number; y: number; radius: number } | null;
+  vesselTilt?: Vec2;
+  parallaxTarget?: Vec2;
+  isVictoryMode?: boolean;
+}
+
+export interface GameplayHudSnapshot extends HudSnapshot {
+  resonance?: number;
+  overdriveActive?: boolean;
+  zoneActive?: boolean;
+  feverProgress?: number;
+  actIndex?: number;
+  cascadeMultiplier?: number;
+  clutchWelds?: number;
+  clutchWeldsTotal?: number;
+  chainBloom?: number;
+  activeSynergies?: string[];
+  bossPhaseBanner?: string;
+  dailyTwist?: string;
+  dailyTwistLabel?: string;
+  dailyBestScore?: number;
+  dailyNewBest?: boolean;
+}
+
+interface ZoneCascadeEvent {
+  x: number;
+  y: number;
+  basePts: number;
+  color: string;
+}
+
+interface MonsoonRainRing {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+}
 
 interface DelayedPearlWave {
   x: number;
@@ -75,6 +134,14 @@ interface MicroPearlProjectile {
 interface TwinDropTracker {
   feature: HazardFeature;
   timer: number;
+}
+
+interface StitchSpringMeta {
+  cx: number;
+  cy: number;
+  angle: number;
+  baseSpan: number;
+  isGuide: boolean;
 }
 
 export interface UpdateCheckResult {
@@ -148,51 +215,95 @@ export class GameController implements IGameController {
   private draftChoices: ReagentId[] = [];
   private stats: CompiledPhysicsStats = compileReagentStats([]);
   private previewThemeId: ThemeId | null = null;
+  private previewActIndex: number | null = null;
 
   private holes: HoleEntity[] = [];
   private enemies: EnemyEntity[] = [];
   private dews: DewEntity[] = [];
   private boss: BossRuntime | null = null;
+  private bossTelegraphed = false;
+  private bossInvulnTimer = 0;
+  private bossDamageIcd = 0;
   private stitches: StitchArc[] = [];
+  private stitchMeta = new Map<number, StitchSpringMeta>();
   private pulses: ShockwavePulse[] = [];
   private callouts: FloatingCallout[] = [];
   private delayedWaves: DelayedPearlWave[] = [];
   private microPearls: MicroPearlProjectile[] = [];
   private twinDropTrackers: TwinDropTracker[] = [];
+  private enemyTelegraphed = new Set<number>();
 
   private nextEntityId = 1;
   private simTime = 0;
   private score = 0;
-  private chain = 0;
+  private chain = 0; // Cascade tier 0..5 -> 1x / 2x / 4x / 8x / 16x
+  private shredStreak = 0; // Consecutive rapid shreds before decay
   private chainDecayTimer = 0;
   private bestChainInRun = 0;
   private timeRemaining = 65;
   private pearls = 3;
   private pearlCharge = 0;
+  private rimShields = 3;
+  private readonly maxRimShields = 3;
   private rimIntegrity = 1;
   private rimDanger = 0;
+  private rimBreachCooldown = 0;
   private rimGraceUsed = false;
   private zeroPopBonus = true;
   private shredsTotal = 0;
   private stitchesTotal = 0;
+  private clutchWeldsTotal = 0;
   private earnedStars: 0 | 1 | 2 | 3 = 0;
   private earnedEssences = 0;
 
-  private spawnTimer = 1.6;
-  private dewSpawnTimer = 2.8;
+  // PRISM ZONE Fever Mode (5.5s Tetris-Effect bullet-time + Balatro Symphonic Cascade!)
+  private resonance = 0;
+  private overdriveActive = false;
+  private overdriveTimer = 0;
+  private resonanceIdleTimer = 0;
+  private zoneCascadeQueue: ZoneCascadeEvent[] = [];
+  private zoneCascadeStep = 0;
+  private zoneCascadeTimer = 0;
+  private titleChimeDist = 0;
+  private packWaveCounter = 0;
+
+  // 5 Act-Unique Environmental Mechanics state
+  private focalSpot: { x: number; y: number; radius: number } | null = null;
+  private actMechanicTimer = 0;
+  private monsoonRings: MonsoonRainRing[] = [];
+  private frozenEnemies = new Map<number, number>();
+  private desertWindActive = false;
+  private desertWindDir: Vec2 = { x: 1, y: 0 };
+  private desertWindTimer = 3.2;
+
+  private spawnTimer = 0.6;
+  private dewSpawnTimer = 2.0;
   private hitstopTimer = 0;
   private hitstopFlash = 0;
   private shakeAmount = 0;
+  private cameraPunch = 0;
+  private cameraZoom = 0;
+  private chainBloom = 0;
+  private tiltRecoil: Vec2 = { x: 0, y: 0 };
+  private parallaxFocus: Vec2 = { x: 0, y: 0 };
   private wakeCarveCooldown = 0;
+  private dragCarveDist = 0;
   private moltenSpawnCooldown = 0;
+  private lastSnapPopCalloutTime = -9;
+  private crescendoTriggered = false;
 
   // Endless & Daily state
   private endlessWave = 1;
   private rng: () => number = Math.random;
   private activeDailyKey = getTodayDateKey();
+  private activeDailyTwist = '';
+  private dailyNewBest = false;
   private pendingNextChamberId: ChamberId | null = null;
+  private bossPhaseBanner = '';
+  private bossPhaseBannerTimer = 0;
+  private titleAmbientPulseTimer = 1.4;
 
-  // Guided Onboarding ("First Touch" on c1_1)
+  // Guided 4-Beat Interactive Show-Don't-Tell Onboarding ("First Touch" on c1_1)
   private onboarding: OnboardingState = {
     active: false,
     step: 4,
@@ -201,16 +312,21 @@ export class GameController implements IGameController {
     promptHint: '',
   };
   private onboardingDragDist = 0;
+  private onboardingPulseTimer = 0;
+  private onboardingGuidePhase = 0;
 
   // One-thumb pointer state
   private pointerDown = false;
   private activePointerId: number | null = null;
   private pointerDownTime = 0;
+  private lastMoveTime = 0;
   private pointerDownPos: Vec2 = { x: 0, y: 0 };
   private pointerPos: Vec2 = { x: 0, y: 0 };
   private pointerVel: Vec2 = { x: 0, y: 0 };
   private pointerTravel = 0;
   private dragDidStitch = false;
+  private dragDidCarve = false;
+  private lastCarvePos: Vec2 = { x: 9, y: 9 };
   private welcomeVoPlayed = false;
   private announcedActs = new Set<string>();
   private listeners = new Set<() => void>();
@@ -253,6 +369,7 @@ export class GameController implements IGameController {
 
     this.installDiagnosticHandle();
     this.audio.playMusic('bgm_title');
+    this.setActAmbienceAudio(1);
     this.notifyUI();
   }
 
@@ -264,6 +381,117 @@ export class GameController implements IGameController {
   private notifyUI(): void {
     this.hudDirty = false;
     for (const cb of this.listeners) cb();
+  }
+
+  // ---------- ENHANCED AUDIO DISPATCH HELPERS ----------
+
+  private playSfxSpatial(sfxId: Parameters<IAudioEngine['playSfx']>[0], pitch = 1.0, gain = 1.0, panX = 0): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playSfx(sfxId, pitch, gain, panX);
+    } else {
+      this.audio.playSfx(sfxId, pitch, gain);
+    }
+  }
+
+  private playComboAudio(chain: number, panX: number): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playComboShred(chain, panX);
+    } else {
+      this.audio.playSfx('sfx_shred_combo', 0.96 + chain * 0.08, 0.95);
+    }
+  }
+
+  private playStitchAudio(isClutch: boolean, radius: number, panX: number): void {
+    this.playSfxSpatial('sfx_stitch_weld', 1.0 + Math.min(0.28, radius), 0.96, panX);
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playStitchHarmonic(isClutch, panX);
+    }
+  }
+
+  private playSubThumpAudio(intensity: number, startHz = 108): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playSubThump(intensity, startHz);
+    }
+  }
+
+  private playOnboardingAudio(completedStep: number): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playOnboardingChime(completedStep);
+    } else {
+      this.audio.playSfx('sfx_ui_blade', 1.2 + completedStep * 0.08, 0.85);
+    }
+  }
+
+  private playClutchAudio(panX: number): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playClutchChord(panX, Math.max(1, this.chain));
+    } else {
+      this.audio.playSfx('sfx_stitch_weld', 1.25, 1.0);
+    }
+  }
+
+  private playBrinkAudio(panX: number): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playBrinkChord(panX);
+    } else {
+      this.audio.playSfx('sfx_stitch_weld', 1.4, 1.0);
+    }
+  }
+
+  private playSutureAudio(panX: number): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playSutureChord(panX, Math.max(1, this.chain));
+    } else {
+      this.audio.playSfx('sfx_stitch_weld', 1.35, 1.0);
+    }
+  }
+
+  private playOverdriveAudio(): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playOverdriveSwell();
+    } else {
+      this.audio.playSfx('sfx_pearl_pop', 1.2, 1.0);
+    }
+  }
+
+  private playTitleChimeAudio(x: number, y: number, intensity = 0.75): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playTitleChime(x, y, intensity);
+    }
+  }
+
+  private playTitleArpeggioAudio(x: number, y: number): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playTitleArpeggio(x, y);
+    }
+  }
+
+  private playZoneCascadeAudio(stepIdx: number, panX: number): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playZoneCascadeNote(stepIdx, panX);
+    } else {
+      this.audio.playSfx('sfx_shred_combo', 1.0 + stepIdx * 0.14, 1.0);
+    }
+  }
+
+  private playCryoShatterAudio(panX: number): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.playCryoShatter(panX, Math.max(1, this.chain));
+    } else {
+      this.audio.playSfx('sfx_shred_combo', 1.6, 0.95);
+    }
+  }
+
+  private setComboAudioIntensity(chain: number, overdriveActive: boolean): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.setComboIntensity(chain, overdriveActive);
+    }
+  }
+
+  private setActAmbienceAudio(actIndex: number): void {
+    if (this.audio instanceof AudioEngine) {
+      this.audio.setActAmbience(actIndex);
+    }
   }
 
   getRenderer(): IRendererEngine {
@@ -282,11 +510,15 @@ export class GameController implements IGameController {
     return getTodayDateKey();
   }
 
+  getDailyBestScore(): number {
+    return readDailyBestScore(this.save, this.activeDailyKey);
+  }
+
   getCallouts(): FloatingCallout[] {
     return this.callouts;
   }
 
-  getHud(): HudSnapshot {
+  getHud(): GameplayHudSnapshot {
     const gov = this.renderer.getQualityGovernor();
     return {
       phase: this.phase,
@@ -324,6 +556,24 @@ export class GameController implements IGameController {
       shredsTotal: this.shredsTotal,
       stitchesTotal: this.stitchesTotal,
       soundMuted: this.save.audio.muted,
+      resonance: this.resonance,
+      overdriveActive: this.overdriveActive,
+      zoneActive: this.overdriveActive,
+      feverProgress: this.resonance,
+      actIndex: this.previewActIndex ?? (this.phase === 'title' || this.phase === 'atelier' ? 1 : this.act.number),
+      cascadeMultiplier: this.chain > 0 ? Math.pow(2, Math.min(5, this.chain - 1)) : 1,
+      clutchWelds: this.clutchWeldsTotal,
+      clutchWeldsTotal: this.clutchWeldsTotal,
+      chainBloom: this.chainBloom,
+      activeSynergies: detectActiveSynergies(this.activeReagents).map((s) => s.name),
+      bossPhaseBanner: this.bossPhaseBanner || undefined,
+      dailyTwist: this.mode === 'daily' && this.activeDailyTwist ? this.activeDailyTwist : undefined,
+      dailyTwistLabel: this.mode === 'daily' && this.activeDailyTwist ? this.activeDailyTwist : undefined,
+      dailyBestScore:
+        this.mode === 'daily'
+          ? Math.max(readDailyBestScore(this.save, this.activeDailyKey), Math.round(this.score))
+          : readDailyBestScore(this.save, getTodayDateKey()),
+      dailyNewBest: this.mode === 'daily' && this.dailyNewBest ? true : undefined,
     };
   }
 
@@ -377,28 +627,43 @@ export class GameController implements IGameController {
   }
 
   private buildEndlessChamber(wave: number): ChamberDef {
-    const shapes: FrameShape[] = ['circle', 'hex', 'crown', 'split', 'catenoid', 'crucible'];
-    const shape = shapes[(wave - 1) % shapes.length];
-    const actIdx = Math.min(ACTS.length - 1, Math.floor((wave - 1) / 2));
+    // 5-World Tetris-Effect Journey: cycle through all 5 distinct 3D Worlds every wave!
+    const actIdx = (wave - 1) % ACTS.length;
     const act = ACTS[actIdx];
+    const worldNames = [
+      'Solar Conservatory',
+      'Monsoon Observatory',
+      'Borealis Sanctuary',
+      'Vermilion Mirage',
+      'Solar Eclipse',
+    ];
+    const worldShapes: FrameShape[] = ['circle', 'hex', 'crown', 'catenoid', 'crucible'];
+    const shape = wave >= 6 && wave % 2 === 0 ? 'split' : worldShapes[actIdx];
     const isBossWave = wave % 5 === 0;
     const bossIds = Object.keys(BOSSES) as Array<keyof typeof BOSSES>;
     const bossId = isBossWave ? bossIds[(Math.floor(wave / 5) - 1) % bossIds.length] : undefined;
 
     const features: HazardFeature[] = [];
+    if (actIdx === 0) {
+      features.push({ kind: 'sunbeam', x: 0, y: 0.14, radius: 0.23 });
+    } else if (actIdx === 1) {
+      features.push({ kind: 'twin_drop', x: 0, y: 0.08, radius: 0.18, speed: Math.max(2.6, 4.0 - wave * 0.08) });
+    } else if (actIdx === 2) {
+      features.push({ kind: 'frost_vent', x: -0.36, y: -0.24, radius: 0.21 });
+      features.push({ kind: 'molten_vent', x: 0.36, y: 0.24, radius: 0.19 });
+    } else if (actIdx === 3) {
+      features.push({ kind: 'molten_vent', x: 0.32, y: -0.24, radius: 0.2 });
+      features.push({ kind: 'sunbeam', x: -0.24, y: 0.2, radius: 0.21 });
+    } else {
+      features.push({ kind: 'rotating_arm', x: 0, y: 0, radius: 0.58, speed: 0.65 + wave * 0.04 });
+    }
+
     if (wave >= 2) {
       features.push({ kind: 'pin', x: -0.36, y: 0.22, radius: 0.08 });
       features.push({ kind: 'pin', x: 0.36, y: -0.22, radius: 0.08 });
     }
-    if (wave >= 3) {
-      features.push({ kind: 'sunbeam', x: 0, y: 0.14, radius: 0.22 });
-    }
-    if (wave >= 4) {
-      features.push({ kind: 'frost_vent', x: -0.38, y: -0.26, radius: 0.2 });
-      features.push({ kind: 'molten_vent', x: 0.38, y: 0.26, radius: 0.19 });
-    }
-    if (wave >= 6) {
-      features.push({ kind: 'rotating_arm', x: 0, y: 0, radius: 0.58, speed: 0.65 + wave * 0.04 });
+    if (wave >= 6 && actIdx !== 4) {
+      features.push({ kind: 'rotating_arm', x: 0, y: 0, radius: 0.56, speed: 0.62 + wave * 0.03 });
     }
 
     const enemyMix: EnemyKind[] =
@@ -408,21 +673,33 @@ export class GameController implements IGameController {
           ? ['capillary_spider', 'meniscus_leech', 'prism_sentinel']
           : ['capillary_spider', 'meniscus_leech', 'prism_sentinel', 'thermal_mite', 'rival_skimmer'];
 
+    const loopChamberSlot = isBossWave ? 5 : ((Math.floor((wave - 1) / ACTS.length) % 4) + 1);
+    const worldName = worldNames[actIdx];
+
     return {
-      id: `c${Math.min(5, actIdx + 1)}_1` as ChamberId,
+      id: `c${actIdx + 1}_${loopChamberSlot}` as ChamberId,
       actId: act.id,
       index: Math.min(25, wave),
-      chamberInAct: ((wave - 1) % 5) + 1,
-      name: isBossWave ? `Ascension Wave ${wave} — Sovereign Trial` : `Ascension Wave ${wave}`,
-      subtitle: 'Survive escalating optical hazards and draft endless synergies.',
+      chamberInAct: loopChamberSlot,
+      name: isBossWave ? `Wave ${wave} · ${worldName} Boss` : `Wave ${wave} · ${worldName}`,
+      subtitle: isBossWave
+        ? 'Vanquish the sovereign guardian to ascend.'
+        : 'Journey across all five worlds with stacking synergies.',
       frameShape: shape,
-      durationSec: isBossWave ? 160 : 52 + Math.min(28, wave * 2),
-      gravitySlope: wave >= 3 ? { x: Math.sin(wave) * 0.18, y: -0.16 } : { x: 0, y: 0 },
-      catenoidCurvature: Math.min(0.5, wave * 0.05),
+      durationSec: isBossWave ? 160 : 50 + Math.min(26, wave * 2),
+      gravitySlope:
+        actIdx === 3 || wave >= 4
+          ? { x: Math.sin(wave * 1.1) * 0.18, y: -0.15 }
+          : { x: 0, y: 0 },
+      catenoidCurvature: actIdx === 3 ? Math.min(0.48, 0.24 + wave * 0.03) : Math.min(0.42, wave * 0.04),
       features,
       enemyMix,
-      spawnIntervalSec: Math.max(1.25, 2.7 - wave * 0.12),
-      maxEnemies: Math.min(16, 6 + wave),
+      spawnIntervalSec: isBossWave
+        ? Math.max(2.1, 2.9 - wave * 0.05)
+        : Math.max(1.2, 2.45 - wave * 0.11),
+      maxEnemies: isBossWave
+        ? Math.min(10, 6 + Math.floor(wave / 3))
+        : Math.min(16, 6 + wave),
       parScore: 5500 + wave * 2800,
       parChain: Math.min(8, 3 + Math.floor(wave / 2)),
       bossId,
@@ -431,43 +708,109 @@ export class GameController implements IGameController {
   }
 
   private buildDailyChamber(dateKey: string): ChamberDef {
-    const shapes: FrameShape[] = ['hex', 'crown', 'split', 'catenoid', 'crucible'];
-    const shape = shapes[Math.floor(this.rng() * shapes.length)];
     const actIdx = Math.floor(this.rng() * ACTS.length);
     const act = ACTS[actIdx];
 
-    const features: HazardFeature[] = [
-      { kind: 'sunbeam', x: (this.rng() - 0.5) * 0.45, y: (this.rng() - 0.5) * 0.35, radius: 0.23 },
-      { kind: 'frost_vent', x: -0.35, y: 0.25, radius: 0.21 },
-      { kind: 'molten_vent', x: 0.35, y: -0.25, radius: 0.2 },
+    const dailyTwists: Array<{
+      twist: string;
+      desc: string;
+      shape: FrameShape;
+      gravitySlope: Vec2;
+      catenoidCurvature: number;
+      spawnIntervalSec: number;
+      maxEnemies: number;
+      features: HazardFeature[];
+    }> = [
+      {
+        twist: 'SOLAR BLITZ',
+        desc: 'Sunbeam scorch focal spot and swift hunter packs.',
+        shape: 'circle',
+        gravitySlope: { x: 0.06, y: -0.06 },
+        catenoidCurvature: 0.14,
+        spawnIntervalSec: 1.58,
+        maxEnemies: 12,
+        features: [
+          { kind: 'sunbeam', x: 0.14, y: -0.1, radius: 0.24 },
+          { kind: 'pin', x: -0.36, y: 0.22, radius: 0.08 },
+          { kind: 'pin', x: 0.36, y: -0.22, radius: 0.08 },
+        ],
+      },
+      {
+        twist: 'MONSOON TEMPEST',
+        desc: 'Raindrop shock rings and twin capillary drops.',
+        shape: 'hex',
+        gravitySlope: { x: -0.1, y: -0.12 },
+        catenoidCurvature: 0.18,
+        spawnIntervalSec: 1.72,
+        maxEnemies: 11,
+        features: [
+          { kind: 'twin_drop', x: 0, y: 0.08, radius: 0.19, speed: 3.4 },
+          { kind: 'sunbeam', x: -0.26, y: -0.16, radius: 0.22 },
+          { kind: 'pin', x: 0.34, y: 0.22, radius: 0.08 },
+        ],
+      },
+      {
+        twist: 'BOREALIS GLASS',
+        desc: 'Cryo-freeze pockets and brittle thermal vents.',
+        shape: 'crown',
+        gravitySlope: { x: 0, y: -0.1 },
+        catenoidCurvature: 0.22,
+        spawnIntervalSec: 1.78,
+        maxEnemies: 11,
+        features: [
+          { kind: 'frost_vent', x: -0.35, y: 0.24, radius: 0.22 },
+          { kind: 'molten_vent', x: 0.35, y: -0.24, radius: 0.2 },
+          { kind: 'frost_vent', x: 0.08, y: 0.32, radius: 0.19 },
+        ],
+      },
+      {
+        twist: 'MIRAGE GALE',
+        desc: 'Curved catenoid dome and shifting desert gusts.',
+        shape: 'catenoid',
+        gravitySlope: { x: 0.22, y: -0.16 },
+        catenoidCurvature: 0.38,
+        spawnIntervalSec: 1.7,
+        maxEnemies: 11,
+        features: [
+          { kind: 'molten_vent', x: -0.32, y: -0.2, radius: 0.21 },
+          { kind: 'sunbeam', x: 0.28, y: 0.18, radius: 0.22 },
+          { kind: 'rotating_arm', x: 0, y: 0, radius: 0.56, speed: 0.68 },
+        ],
+      },
+      {
+        twist: 'ECLIPSE ABYSS',
+        desc: 'Orbital event horizon and sweeping shadow arm.',
+        shape: 'crucible',
+        gravitySlope: { x: -0.12, y: 0.12 },
+        catenoidCurvature: 0.28,
+        spawnIntervalSec: 1.64,
+        maxEnemies: 12,
+        features: [
+          { kind: 'rotating_arm', x: 0, y: 0, radius: 0.58, speed: -0.74 },
+          { kind: 'frost_vent', x: -0.34, y: 0.24, radius: 0.2 },
+          { kind: 'molten_vent', x: 0.34, y: -0.24, radius: 0.2 },
+        ],
+      },
     ];
-    if (this.rng() > 0.45) {
-      features.push({
-        kind: 'rotating_arm',
-        x: 0,
-        y: 0,
-        radius: 0.58,
-        speed: this.rng() > 0.5 ? 0.72 : -0.72,
-      });
-    } else {
-      features.push({ kind: 'twin_drop', x: 0, y: 0.08, radius: 0.18, speed: 3.8 });
-    }
+
+    const preset = dailyTwists[actIdx] ?? dailyTwists[0];
+    this.activeDailyTwist = preset.twist;
 
     return {
-      id: 'c3_3',
+      id: `c${actIdx + 1}_3` as ChamberId,
       actId: act.id,
-      index: 15,
+      index: actIdx * 5 + 3,
       chamberInAct: 3,
-      name: `Daily Crucible • ${dateKey}`,
-      subtitle: 'Deterministic seeded chamber — one shared optical trial for all alchemists.',
-      frameShape: shape,
+      name: `Daily · ${preset.twist}`,
+      subtitle: `${dateKey} · ${preset.desc}`,
+      frameShape: preset.shape,
       durationSec: 75,
-      gravitySlope: { x: (this.rng() - 0.5) * 0.24, y: (this.rng() - 0.5) * 0.24 },
-      catenoidCurvature: 0.15 + this.rng() * 0.28,
-      features,
+      gravitySlope: preset.gravitySlope,
+      catenoidCurvature: preset.catenoidCurvature,
+      features: preset.features,
       enemyMix: ['capillary_spider', 'meniscus_leech', 'prism_sentinel', 'thermal_mite', 'rival_skimmer'],
-      spawnIntervalSec: 1.9,
-      maxEnemies: 11,
+      spawnIntervalSec: preset.spawnIntervalSec,
+      maxEnemies: preset.maxEnemies,
       parScore: 18500,
       parChain: 6,
       essenceReward: 400,
@@ -479,15 +822,27 @@ export class GameController implements IGameController {
     this.act = getActById(chamber.actId);
     this.stats = compileReagentStats(this.activeReagents);
     this.previewThemeId = null;
+    this.previewActIndex = null;
 
     this.holes = [];
     this.enemies = [];
     this.dews = [];
     this.stitches = [];
+    this.stitchMeta.clear();
     this.pulses = [];
     this.callouts = [];
     this.delayedWaves = [];
     this.microPearls = [];
+    this.enemyTelegraphed.clear();
+    this.bossTelegraphed = false;
+    this.bossInvulnTimer = 0;
+    this.bossDamageIcd = 0;
+    this.bossPhaseBanner = '';
+    this.bossPhaseBannerTimer = 0;
+    this.dailyNewBest = false;
+    if (this.mode !== 'daily') {
+      this.activeDailyTwist = '';
+    }
     this.twinDropTrackers = chamber.features
       .filter((f) => f.kind === 'twin_drop')
       .map((feature) => ({ feature, timer: (feature.speed ?? 4.0) * 0.65 }));
@@ -497,33 +852,61 @@ export class GameController implements IGameController {
       this.score = 0;
     }
     this.chain = 0;
+    this.shredStreak = 0;
     this.chainDecayTimer = 0;
     this.bestChainInRun = 0;
     this.timeRemaining = chamber.durationSec;
     this.pearls = this.stats.maxPearls;
     this.pearlCharge = 0;
+    this.rimShields = this.maxRimShields;
     this.rimIntegrity = 1;
     this.rimDanger = 0;
+    this.rimBreachCooldown = 0;
     this.rimGraceUsed = false;
     this.zeroPopBonus = true;
+    this.lastSnapPopCalloutTime = -9;
     this.shredsTotal = 0;
     this.stitchesTotal = 0;
+    this.clutchWeldsTotal = 0;
+    this.resonance = 0;
+    this.overdriveActive = false;
+    this.overdriveTimer = 0;
+    this.resonanceIdleTimer = 0;
+    this.zoneCascadeQueue = [];
+    this.zoneCascadeStep = 0;
+    this.zoneCascadeTimer = 0;
+    this.packWaveCounter = 0;
+    this.focalSpot = this.act.number === 1 ? { x: 0, y: 0, radius: 0.24 } : this.act.number === 5 ? { x: 0, y: 0, radius: 0.28 } : null;
+    this.actMechanicTimer = 1.4;
+    this.monsoonRings = [];
+    this.frozenEnemies.clear();
+    this.desertWindActive = false;
+    this.desertWindDir = { x: 1, y: 0 };
+    this.desertWindTimer = 3.2;
     this.earnedStars = 0;
     this.earnedEssences = 0;
-    this.spawnTimer = chamber.guidedOnboarding ? 2.6 : 1.1;
-    this.dewSpawnTimer = 2.4;
+    // Fast, engaging opening: enemies enter quickly right from Second 1 on normal chambers
+    this.spawnTimer = chamber.guidedOnboarding ? 1.8 : 0.55;
+    this.dewSpawnTimer = 1.9;
     this.hitstopTimer = 0;
     this.hitstopFlash = 0;
     this.shakeAmount = 0;
+    this.cameraPunch = 0;
+    this.cameraZoom = 0;
+    this.chainBloom = 0;
+    this.tiltRecoil = { x: 0, y: 0 };
+    this.parallaxFocus = { x: 0, y: 0 };
     this.wakeCarveCooldown = 0;
+    this.dragCarveDist = 0;
     this.moltenSpawnCooldown = 0;
+    this.crescendoTriggered = false;
     this.pendingNextChamberId = null;
 
-    // Setup Boss if present
+    // Setup Boss if present (epic 3-phase climax tuning)
     if (chamber.bossId) {
       const def = BOSSES[chamber.bossId];
       const hpScale = this.mode === 'endless' ? 1 + (this.endlessWave - 5) * 0.12 : 1;
-      const maxHp = Math.round(def.maxHp * hpScale);
+      const maxHp = Math.round(def.maxHp * 1.35 * hpScale);
       this.boss = {
         def,
         hp: maxHp,
@@ -532,7 +915,7 @@ export class GameController implements IGameController {
         x: 0,
         y: 0.12,
         angle: 0,
-        attackTimer: 2.2,
+        attackTimer: 1.9,
         hitFlash: 0,
         vulnerableTimer: 0,
         silkNodes: this.buildBossSilkNodes(def.id, 3),
@@ -549,15 +932,17 @@ export class GameController implements IGameController {
       }
     }
 
-    // Setup 4-Beat "First Touch" Guided Awakening on c1_1
+    // Setup Impossible-to-Miss 4-Beat "First Touch" Interactive Onboarding on c1_1
     if (this.mode === 'campaign' && chamber.guidedOnboarding && !this.save.onboardingCompleted) {
       this.onboardingDragDist = 0;
+      this.onboardingPulseTimer = 0.05;
+      this.onboardingGuidePhase = 0;
       this.onboarding = {
         active: true,
         step: 0,
         stepProgress: 0,
-        promptTitle: '1/4 • DRAG TO CARVE',
-        promptHint: 'Slide one thumb across the film to plow a Gold wave & thin a dark wake.',
+        promptTitle: '1/4  DRAG TO CARVE A TRAP',
+        promptHint: 'Slide across the glowing path to open a black pocket.',
       };
     } else {
       this.onboarding = {
@@ -573,12 +958,22 @@ export class GameController implements IGameController {
     this.renderer.applyTheme(THEMES[this.save.activeTheme]);
     this.renderer.setChamberGeometry(chamber);
     this.audio.setTension(0);
+    this.setActAmbienceAudio(this.act.number);
     this.phase = 'playing';
 
-    // Seed initial welcoming dew + 1 starter enemy (gentle during onboarding)
-    this.spawnDew();
-    if (!this.onboarding.active) {
-      this.spawnEnemy();
+    // Seed immediate engagement: crisp Dew + tactical opening predator pack on non-onboarding chambers
+    if (this.onboarding.active) {
+      this.spawnDewAt(0.32, 0.02);
+      // Immediate welcoming target ring right at Beat 0 start
+      this.spawnPulse(-0.3, 0.02, 0.24, '#ffe184', 0.9);
+    } else {
+      this.spawnDewAt(0.18, 0.14);
+      this.spawnDewAt(-0.22, -0.16);
+      if (this.boss) {
+        this.spawnEnemy();
+      } else {
+        this.spawnPredatorPack();
+      }
     }
     this.notifyUI();
   }
@@ -628,12 +1023,23 @@ export class GameController implements IGameController {
     this.audio.playSfx('sfx_ui_blade');
     this.audio.setDragHum(false, 0, 350);
     this.audio.setTension(0);
+    this.setComboAudioIntensity(0, false);
     this.previewThemeId = null;
+    this.previewActIndex = null;
     this.boss = null;
+    this.bossPhaseBanner = '';
+    this.bossPhaseBannerTimer = 0;
+    this.activeDailyTwist = '';
+    this.dailyNewBest = false;
+    this.titleAmbientPulseTimer = 1.4;
+    this.resonance = 0;
+    this.overdriveActive = false;
+    this.overdriveTimer = 0;
     this.holes = [];
     this.enemies = [];
     this.dews = [];
     this.stitches = [];
+    this.stitchMeta.clear();
     this.pulses = [];
     this.callouts = [];
     this.chamber = CHAMBERS[0];
@@ -643,6 +1049,7 @@ export class GameController implements IGameController {
     this.renderer.setChamberGeometry(this.chamber);
     this.phase = 'title';
     this.audio.playMusic('bgm_title');
+    this.setActAmbienceAudio(1);
     this.notifyUI();
   }
 
@@ -655,18 +1062,35 @@ export class GameController implements IGameController {
     this.notifyUI();
   }
 
+  /**
+   * Live-transforms the 3D World & Act acoustic ambience behind the frosted Chambers Atlas when browsing Worlds I-V!
+   */
+  previewAct(actIndex: number): void {
+    const clamped = clamp(Math.round(actIndex), 1, 5);
+    this.previewActIndex = clamped;
+    this.setActAmbienceAudio(clamped);
+    const maybePreview = this.renderer as unknown as { previewAct?: (n: number) => void };
+    maybePreview.previewAct?.(clamped);
+    this.playSfxSpatial('sfx_ui_blade', 1.0 + (clamped - 1) * 0.05, 0.72, 0);
+  }
+
+  isChamberUnlocked(chamber: { id: ChamberId; index: number; chamberInAct: number }): boolean {
+    return checkChamberUnlocked(this.save, chamber);
+  }
+
   openAtelier(): void {
     this.audio.unlock();
     this.audio.playSfx('sfx_ui_blade');
     this.audio.setDragHum(false, 0, 350);
     this.audio.setTension(0);
     this.previousMenuPhase = this.phase === 'title' || this.phase === 'atlas' ? this.phase : 'title';
-    // Reset showcase chamber cleanly to c1_1 (pristine circular ring) so Atelier never shows a mid-boss frame
+    this.previewActIndex = null;
     this.boss = null;
     this.holes = [];
     this.enemies = [];
     this.dews = [];
     this.stitches = [];
+    this.stitchMeta.clear();
     this.pulses = [];
     this.callouts = [];
     this.chamber = CHAMBERS[0];
@@ -675,6 +1099,7 @@ export class GameController implements IGameController {
     this.renderer.setChamberGeometry(this.chamber);
     this.renderer.applyTheme(THEMES[this.previewThemeId ?? this.save.activeTheme]);
     this.phase = 'atelier';
+    this.setActAmbienceAudio(1);
     this.notifyUI();
   }
 
@@ -703,6 +1128,13 @@ export class GameController implements IGameController {
     if (this.previewThemeId) {
       this.previewThemeId = null;
       this.renderer.applyTheme(THEMES[this.save.activeTheme]);
+    }
+    if (this.previewActIndex !== null) {
+      this.previewActIndex = null;
+      const restoreAct = this.previousMenuPhase === 'paused' ? this.act.number : 1;
+      this.setActAmbienceAudio(restoreAct);
+      const maybePreview = this.renderer as unknown as { previewAct?: (n: number) => void };
+      maybePreview.previewAct?.(restoreAct);
     }
     this.phase = this.previousMenuPhase === 'paused' ? 'paused' : 'title';
     this.notifyUI();
@@ -760,6 +1192,7 @@ export class GameController implements IGameController {
 
   skipOnboarding(): void {
     if (!this.onboarding.active) return;
+    this.clearGuideStitches();
     this.onboarding = {
       active: false,
       step: 4,
@@ -769,6 +1202,9 @@ export class GameController implements IGameController {
     };
     this.save = { ...this.save, onboardingCompleted: true };
     persistSaveData(this.save);
+    if (this.enemies.length === 0) {
+      this.spawnEnemy();
+    }
     this.notifyUI();
   }
 
@@ -797,7 +1233,6 @@ export class GameController implements IGameController {
 
     const nextChamber = CHAMBERS[nextIndex - 1];
     this.pendingNextChamberId = nextChamber.id;
-    // Offer 5-Second Alchemical Reagent Draft when continuing within an Act
     if (nextChamber.actId === this.chamber.actId) {
       this.openReagentDraft();
     } else {
@@ -811,33 +1246,52 @@ export class GameController implements IGameController {
     const pool = REAGENTS.filter((r) => !owned.has(r.id));
     const source = pool.length >= 3 ? pool : REAGENTS;
     const shuffled = [...source].sort(() => this.rng() - 0.5);
-    this.draftChoices = shuffled.slice(0, 3).map((r) => r.id);
+    let picks = shuffled.slice(0, 3).map((r) => r.id);
+
+    // Balatro-style Synergy-Smart weighting: if player has 1/2 of a Synergy family, ~68% chance to offer a partner!
+    const partners = getSynergyPartners(this.activeReagents).filter((id) => !picks.includes(id));
+    if (partners.length > 0 && this.rng() < 0.68) {
+      const bonusPartner = partners[Math.floor(this.rng() * partners.length)];
+      if (bonusPartner) {
+        picks = [bonusPartner, picks[0], picks[1]].sort(() => this.rng() - 0.5);
+      }
+    }
+
+    this.draftChoices = picks;
     this.phase = 'reagent_draft';
     this.notifyUI();
   }
 
   pickReagent(reagentId: ReagentId): void {
     this.audio.playSfx('sfx_pearl_pop', 1.18, 0.9);
+    const prevSynergies = new Set(detectActiveSynergies(this.activeReagents).map((s) => s.id));
     if (!this.activeReagents.includes(reagentId)) {
       this.activeReagents.push(reagentId);
     }
     this.stats = compileReagentStats(this.activeReagents);
+    const unlockedSynergies = detectActiveSynergies(this.activeReagents).filter((s) => !prevSynergies.has(s.id));
     this.draftChoices = [];
 
     if (this.mode === 'endless') {
       this.endlessWave += 1;
       const nextWave = this.buildEndlessChamber(this.endlessWave);
-      this.loadChamber(nextWave, false);
-      return;
-    }
-
-    if (this.pendingNextChamberId) {
+      this.loadChamber(nextWave, true);
+    } else if (this.pendingNextChamberId) {
       const next = getChamberById(this.pendingNextChamberId);
       this.pendingNextChamberId = null;
       this.loadChamber(next, false);
     } else {
       this.phase = 'playing';
       this.notifyUI();
+    }
+
+    // Celebratory Balatro-style Specimen Synergy ignition banner on chamber entry!
+    if (unlockedSynergies.length > 0) {
+      const syn = unlockedSynergies[0];
+      this.playOverdriveAudio();
+      this.renderer.spawnBurstParticles(0, 0, '#ffd86b', 32);
+      this.spawnPulse(0, 0, 0.78, '#ffd86b', 1.15);
+      this.spawnCallout(0, 0.18, `${syn.name}!`, '#ffd86b', 1.15);
     }
   }
 
@@ -853,7 +1307,8 @@ export class GameController implements IGameController {
       }
       const data = (await res.json()) as { buildId?: string; version?: string };
       const remoteBuild = data.buildId ?? LOCAL_BUILD_ID;
-      if (remoteBuild === LOCAL_BUILD_ID) {
+      // Never downgrade-loop if an older cached version.json is served against a newer client build
+      if (remoteBuild <= LOCAL_BUILD_ID) {
         return {
           status: 'up_to_date',
           buildId: LOCAL_BUILD_ID,
@@ -861,7 +1316,6 @@ export class GameController implements IGameController {
         };
       }
 
-      // Flush stale Service Worker + CacheStorage while preserving 100% of localStorage save data
       if ('serviceWorker' in navigator) {
         const regs = await navigator.serviceWorker.getRegistrations();
         await Promise.all(regs.map((r) => r.unregister()));
@@ -913,13 +1367,20 @@ export class GameController implements IGameController {
     if (!pos) return;
 
     if (this.phase === 'title' || this.phase === 'atelier') {
-      // Interactive live 3D membrane ripple on Start Screen / Atelier!
+      // Live touchable Start Screen glass-harp toy: golden-prismatic ripple + 3-note crystal arpeggio!
       this.pointerDown = true;
       this.activePointerId = e.pointerId;
       this.pointerPos = { ...pos };
       this.pointerVel = { x: 0, y: 0 };
-      this.fluid.applyPearlWave(pos.x, pos.y, 0.24, 0.45);
-      this.spawnPulse(pos.x, pos.y, 0.28, '#ffd166', 0.45);
+      this.titleChimeDist = 0;
+      const prismPalette = ['#ffd86b', '#7df9ff', '#ff9fe5', '#fff0b3'];
+      const color = prismPalette[Math.floor(((Math.atan2(pos.y, pos.x) + Math.PI) / (Math.PI * 2)) * prismPalette.length) % prismPalette.length];
+      this.fluid.applyPearlWave(pos.x, pos.y, 0.38, 0.92);
+      this.spawnPulse(pos.x, pos.y, 0.48, color, 0.85);
+      this.spawnPulse(pos.x, pos.y, 0.26, '#fff4cc', 0.65);
+      this.renderer.spawnBurstParticles(pos.x, pos.y, '#ffd86b', 12);
+      this.playTitleArpeggioAudio(pos.x, pos.y);
+      this.haptic(8);
       return;
     }
 
@@ -929,11 +1390,14 @@ export class GameController implements IGameController {
     this.pointerDown = true;
     this.activePointerId = e.pointerId;
     this.pointerDownTime = performance.now();
+    this.lastMoveTime = this.pointerDownTime;
     this.pointerDownPos = { ...pos };
     this.pointerPos = { ...pos };
     this.pointerVel = { x: 0, y: 0 };
     this.pointerTravel = 0;
+    this.dragCarveDist = 0;
     this.dragDidStitch = false;
+    this.dragDidCarve = false;
   }
 
   private handlePointerMove(e: PointerEvent): void {
@@ -947,39 +1411,67 @@ export class GameController implements IGameController {
     const dist = Math.hypot(dx, dy);
     if (dist < 0.001) return;
 
+    const nowMs = performance.now();
+    const moveDtSec = Math.max(0.008, (nowMs - this.lastMoveTime) / 1000);
+    this.lastMoveTime = nowMs;
+    const instantSpeed = dist / moveDtSec; // arena units per second
+    const elapsedSinceDownMs = nowMs - this.pointerDownTime;
+
     this.pointerPos = { ...pos };
     this.pointerVel = { x: dx, y: dy };
     this.pointerTravel += dist;
 
     if (this.phase === 'title' || this.phase === 'atelier') {
-      this.fluid.applyStylusStroke(pos.x, pos.y, dx, dy, 0.9, 0.25);
+      // Live golden-prismatic waves + silky pentatonic crystal-harp glissando on the sunlit Start Screen dome!
+      this.fluid.applyStylusStroke(pos.x, pos.y, dx, dy, 1.4, 0.2);
+      this.titleChimeDist += dist;
+      if (this.titleChimeDist >= 0.13) {
+        this.titleChimeDist = 0;
+        this.playTitleChimeAudio(pos.x, pos.y, clamp(0.5 + dist * 6, 0.5, 0.88));
+        this.spawnPulse(pos.x, pos.y, 0.24, '#ffd86b', 0.5);
+        this.renderer.spawnBurstParticles(pos.x, pos.y, '#fff0b3', 4);
+      }
+      const localTitleNm = this.fluid.sampleThicknessNm(pos.x, pos.y);
+      this.audio.setDragHum(true, clamp(dist * 14, 0.1, 0.58), localTitleNm);
       return;
     }
 
     if (this.phase !== 'playing') return;
     e.preventDefault();
 
-    // 1. Check ONE-THUMB SLASH-TO-STITCH across any open or metastable Newton Black hole
-    if (dist > 0.012) {
+    // 1. Check ONE-THUMB SLASH-TO-STITCH + Act 2 Monsoon Thunder Rings + Act 3 Cryo-Frozen Shatters!
+    if (dist > 0.01) {
       this.trySlashStitch(prev, pos, dist);
+      this.trySlashActInteractions(prev, pos);
     }
 
-    // 2. Apply Hydrophobic Stylus stroke: plow Gold/Magenta crest ahead + drain Silver->Black wake behind
+    // Gesture clarity: fast flicks (SLASH) or strokes that just stitched NEVER drain film or spawn holes!
+    const isOnboardingDragBeat = this.onboarding.active && this.onboarding.step === 0;
+    const isFastSlash =
+      !isOnboardingDragBeat &&
+      (this.dragDidStitch || (elapsedSinceDownMs < 240 && instantSpeed > 1.85));
+
+    // 2. Apply Hydrophobic Stylus stroke: plow Gold/Magenta crest ahead + drain Silver->Black wake ONLY on deliberate drags
     const thermalBoost = this.stats.thermalShield && this.isNearFeatureKind(pos.x, pos.y, 'molten_vent', 1.3) ? 1.35 : 1.0;
+    const onboardingDrainBoost = isOnboardingDragBeat ? 1.55 : 1.0;
+    const drainPower =
+      isFastSlash || this.dragDidCarve
+        ? 0.0
+        : this.stats.wakeDrainEfficiency * onboardingDrainBoost;
     this.fluid.applyStylusStroke(
       pos.x,
       pos.y,
       dx,
       dy,
       this.stats.crestPushPower * thermalBoost,
-      this.stats.wakeDrainEfficiency
+      drainPower
     );
 
     // 3. Push enemies physically with the plowed Gold/Magenta wave crest!
     const ux = dx / dist;
     const uy = dy / dist;
-    const pushRange = 0.23 + this.stats.goldWaveSpeedBonus * 0.08;
-    const pushStrength = (1.65 + dist * 16) * this.stats.crestPushPower * thermalBoost;
+    const pushRange = 0.25 + this.stats.goldWaveSpeedBonus * 0.09;
+    const pushStrength = (1.85 + dist * 18) * this.stats.crestPushPower * thermalBoost;
 
     for (const enemy of this.enemies) {
       const ex = enemy.x - pos.x;
@@ -987,60 +1479,99 @@ export class GameController implements IGameController {
       const ed = Math.hypot(ex, ey);
       if (ed < pushRange) {
         const ahead = (ex * ux + ey * uy) / (ed + 0.05);
-        const factor = (1 - ed / pushRange) * (ahead > -0.2 ? 1.0 : 0.45);
+        const factor = (1 - ed / pushRange) * (ahead > -0.2 ? 1.05 : 0.48);
         const pinAmp = this.stats.pinGravityPull > 0 && this.isNearFeatureKind(enemy.x, enemy.y, 'pin', 2.2) ? 1.45 : 1.0;
-        enemy.vx += ux * pushStrength * factor * pinAmp * 0.45;
-        enemy.vy += uy * pushStrength * factor * pinAmp * 0.45;
+        enemy.vx += ux * pushStrength * factor * pinAmp * 0.48;
+        enemy.vy += uy * pushStrength * factor * pinAmp * 0.48;
       }
     }
 
-    // Also push & rupture Glassblower's Lung pressure dome if dragging forcefully across it
+    // Push & compress Glassblower's Lung pressure dome if dragging forcefully across it
     if (this.boss && this.boss.def.id === 'boss_lung' && this.boss.domeRadius > 0.14) {
       const bd = Math.hypot(pos.x - this.boss.x, pos.y - this.boss.y);
       if (bd < this.boss.domeRadius + 0.14) {
-        this.boss.domeRadius = Math.max(0.12, this.boss.domeRadius - dist * 0.48 * this.stats.crestPushPower);
+        this.boss.domeRadius = Math.max(0.12, this.boss.domeRadius - dist * 0.52 * this.stats.crestPushPower);
       }
     }
 
-    // 4. Surf Resonance Dew along plowed Gold crests
-    const dewRange = 0.2 + this.stats.goldWaveSpeedBonus * 0.22;
+    // 4. Crisp Dew Magnetism when surfing Gold/Magenta crests!
+    const dewRange = 0.30 + this.stats.goldWaveSpeedBonus * 0.24;
     for (let i = this.dews.length - 1; i >= 0; i--) {
       const dew = this.dews[i];
       const d = Math.hypot(dew.x - pos.x, dew.y - pos.y);
-      if (d < 0.115) {
+      if (d < 0.135) {
         this.collectDew(i);
       } else if (d < dewRange) {
-        const pull = (0.35 + this.stats.goldWaveSpeedBonus * 1.1) * (1 - d / dewRange);
-        dew.vx += ((pos.x - dew.x) / (d + 0.01)) * pull * 3.2;
-        dew.vy += ((pos.y - dew.y) / (d + 0.01)) * pull * 3.2;
+        const dewNm = this.fluid.sampleThicknessNm(dew.x, dew.y);
+        const onGoldCrest = dewNm >= 200 && dewNm <= 475 ? 1.55 : 1.0;
+        const pull = (0.55 + this.stats.goldWaveSpeedBonus * 1.15) * (1 - d / dewRange) * onGoldCrest;
+        dew.vx += ((pos.x - dew.x) / (d + 0.01)) * pull * 4.4;
+        dew.vy += ((pos.y - dew.y) / (d + 0.01)) * pull * 4.4;
       }
     }
 
-    // 5. Intentional Trap-Wake Carving: behind the dragging thumb, if film drains to Silver/Black, spawn crackling Metastable pocket!
-    if (this.wakeCarveCooldown <= 0 && !this.dragDidStitch && this.pointerTravel > 0.14) {
-      const wakeX = pos.x - ux * 0.09;
-      const wakeY = pos.y - uy * 0.09;
-      const wakeNm = this.fluid.sampleThicknessNm(wakeX, wakeY);
-      const threshold = 48 + (this.stats.wakeDrainEfficiency - 1) * 32;
-      if (wakeNm < threshold && Math.hypot(wakeX, wakeY) < 0.74) {
-        this.trySpawnMetastableHole(wakeX, wakeY, 0.055);
-        this.wakeCarveCooldown = 0.42;
-      }
-    }
-
-    // 6. Audio Drag Hum modulated by live film thicknessNm
-    const localNm = this.fluid.sampleThicknessNm(pos.x, pos.y);
-    this.audio.setDragHum(true, clamp(dist * 18, 0.1, 1.0), localNm);
-
-    // 7. Onboarding Step 0 progress
-    if (this.onboarding.active && this.onboarding.step === 0) {
+    // 5. Onboarding Beat 0 (DRAG TO CARVE A TRAP): Instant, guaranteed SINGLE gleaming pocket on first drag!
+    if (isOnboardingDragBeat) {
       this.onboardingDragDist += dist;
-      this.onboarding.stepProgress = clamp(this.onboardingDragDist / 0.55, 0, 1);
-      if (this.onboardingDragDist >= 0.55) {
+      this.onboarding.stepProgress = clamp(this.onboardingDragDist / 0.26, 0, 1);
+      if (Math.random() < 0.4) {
+        this.renderer.spawnBurstParticles(pos.x - ux * 0.05, pos.y - uy * 0.05, '#dceeff', 3);
+      }
+      if (this.onboardingDragDist >= 0.26) {
+        const rawX = pos.x - ux * 0.08;
+        const rawY = pos.y - uy * 0.08;
+        const r = Math.hypot(rawX, rawY);
+        const scale = r > 0.36 ? 0.36 / r : 1;
+        const pocketX = rawX * scale;
+        const pocketY = rawY * scale;
+        this.fluid.applyHoleVoid(pocketX, pocketY, 0.068, false);
+        const carved = this.trySpawnMetastableHole(pocketX, pocketY, 0.065, 0.85);
+        this.dragDidCarve = true;
+        this.wakeCarveCooldown = 1.05;
+        this.lastCarvePos = { x: pocketX, y: pocketY };
+        if (carved) {
+          this.spawnPulse(pocketX, pocketY, 0.26, '#e2f1ff', 0.85);
+          this.renderer.spawnBurstParticles(pocketX, pocketY, '#ffffff', 16);
+          this.spawnCallout(pocketX, pocketY + 0.1, 'TRAP CARVED!', '#e2f1ff', 1.08);
+        }
         this.advanceOnboarding(1);
       }
       this.hudDirty = true;
+    } else if (!this.onboarding.active) {
+      // 6. Surgical Intentional Trap Carving: 1 clean trap per deliberate drag (ultra-snappy during PRISM OVERDRIVE!)
+      const distFromLastCarve = Math.hypot(pos.x - this.lastCarvePos.x, pos.y - this.lastCarvePos.y);
+      const minSweepDist = this.overdriveActive ? 0.36 : 0.58;
+      const canCarveAgainOnLongSweep =
+        this.dragDidCarve && this.wakeCarveCooldown <= 0 && distFromLastCarve >= minSweepDist;
+      if (!isFastSlash && !this.dragDidStitch && (!this.dragDidCarve || canCarveAgainOnLongSweep) && this.wakeCarveCooldown <= 0) {
+        this.dragCarveDist += dist;
+        const wakeX = pos.x - ux * 0.085;
+        const wakeY = pos.y - uy * 0.085;
+        const wakeNm = this.fluid.sampleThicknessNm(wakeX, wakeY);
+        const nmThreshold = (this.overdriveActive ? 165 : 128) + (this.stats.wakeDrainEfficiency - 1) * 50;
+        const intentionalThreshold = (this.overdriveActive ? 0.19 : 0.28) / Math.max(0.65, this.stats.wakeDrainEfficiency);
+
+        const deliberateGesture = elapsedSinceDownMs >= (this.overdriveActive ? 70 : 95) && this.pointerTravel >= (this.overdriveActive ? 0.17 : 0.22);
+        const readyByThinness = wakeNm < nmThreshold && deliberateGesture;
+        const readyBySwipe = this.dragCarveDist >= intentionalThreshold && elapsedSinceDownMs >= (this.overdriveActive ? 80 : 110);
+
+        if ((readyByThinness || readyBySwipe) && Math.hypot(wakeX, wakeY) < 0.72) {
+          this.fluid.applyHoleVoid(wakeX, wakeY, 0.062, false);
+          const spawned = this.trySpawnMetastableHole(wakeX, wakeY, 0.058);
+          if (spawned) {
+            this.renderer.spawnBurstParticles(wakeX, wakeY, this.overdriveActive ? '#ffd86b' : '#d9eeff', 10);
+            this.dragDidCarve = true;
+            this.wakeCarveCooldown = this.overdriveActive ? 0.44 : 0.92;
+            this.dragCarveDist = 0;
+            this.lastCarvePos = { x: wakeX, y: wakeY };
+          }
+        }
+      }
     }
+
+    // 7. Audio Drag Hum modulated by live film thicknessNm
+    const localNm = this.fluid.sampleThicknessNm(pos.x, pos.y);
+    this.audio.setDragHum(true, clamp(dist * 20, 0.14, 1.0), localNm);
   }
 
   private handlePointerUp(e: PointerEvent): void {
@@ -1052,96 +1583,242 @@ export class GameController implements IGameController {
     if (this.phase !== 'playing') return;
 
     const elapsedMs = performance.now() - this.pointerDownTime;
-    // SHORT TAP -> Detonate Surfactant Pearl!
-    if (elapsedMs < 230 && this.pointerTravel < 0.095 && !this.dragDidStitch) {
+    const tapTravelMax = this.onboarding.active && this.onboarding.step === 3 ? 0.14 : 0.115;
+    const tapTimeMax = this.onboarding.active && this.onboarding.step === 3 ? 340 : 290;
+    // SHORT TAP -> Detonate Rainbow Marangoni Shockwave Pearl!
+    if (elapsedMs < tapTimeMax && this.pointerTravel < tapTravelMax && !this.dragDidStitch) {
+      if (this.onboarding.active && this.onboarding.step === 0) {
+        this.spawnCallout(0, 0.16, 'DRAG TO CARVE!', '#ffe184', 1.02);
+        this.onboardingPulseTimer = 0.05;
+        return;
+      }
+      if (this.onboarding.active && this.onboarding.step === 1) {
+        this.spawnCallout(0, 0.16, 'WATCH IT POP!', '#e2f1ff', 1.0);
+        this.onboardingPulseTimer = 0.05;
+        return;
+      }
+      if (this.onboarding.active && this.onboarding.step === 2) {
+        this.spawnCallout(0, 0.16, 'SWIPE ACROSS HOLE!', '#ffd166', 1.02);
+        this.onboardingPulseTimer = 0.05;
+        return;
+      }
       this.fireSurfactantPearl(this.pointerDownPos.x, this.pointerDownPos.y);
+    } else if (this.onboarding.active && this.onboarding.step === 3 && this.pointerTravel >= tapTravelMax) {
+      this.spawnCallout(0, 0.16, 'TAP ONCE!', '#ff8fe8', 1.04);
+      this.onboardingPulseTimer = 0.05;
     }
   }
 
   // ---------- CORE MECHANICS: METASTABLE POCKETS, SLASH-STITCH & SURFACTANT PEARL ----------
 
-  private trySpawnMetastableHole(x: number, y: number, radius = 0.055): HoleEntity | null {
-    if (Math.hypot(x, y) > 0.78) return null;
-    if (this.holes.length >= 6) return null;
+  private trySpawnMetastableHole(
+    x: number,
+    y: number,
+    radius = 0.058,
+    overrideMetaSec?: number
+  ): HoleEntity | null {
+    if (Math.hypot(x, y) > 0.76) return null;
+    const baseMaxHoles = this.chamber.index <= 5 ? 3 : 4;
+    const maxActiveHoles = this.overdriveActive ? baseMaxHoles + 1 : baseMaxHoles;
+    if (this.holes.length >= maxActiveHoles) return null;
     for (const h of this.holes) {
-      if (Math.hypot(h.x - x, h.y - y) < h.radius + radius + 0.16) return null;
+      if (Math.hypot(h.x - x, h.y - y) < h.radius + radius + 0.26) return null;
     }
 
+    const baseDuration = overrideMetaSec ?? Math.max(0.85, this.stats.metaDurationSec * 0.78);
     const hole: HoleEntity = {
       id: this.nextEntityId++,
       x,
       y,
       radius,
       state: 'metastable',
-      metaTimer: this.stats.metaDurationSec,
-      metaDuration: this.stats.metaDurationSec,
+      metaTimer: baseDuration,
+      metaDuration: baseDuration,
       age: 0,
       kills: 0,
       dangerRatio: 0,
     };
     this.holes.push(hole);
-    this.audio.playSfx('sfx_meta_crackle', 1.0, 0.85);
-    this.haptic(14);
+    this.playSfxSpatial('sfx_meta_crackle', 1.02, 0.88, x);
+    this.haptic(8);
     return hole;
   }
 
   private trySlashStitch(prev: Vec2, curr: Vec2, swipeDist: number): void {
-    const extraPad = 0.12 + this.stats.stitchRadiusBonus * 0.24;
+    const onboardingBonus = this.onboarding.active && this.onboarding.step === 2 ? 0.09 : 0;
+    const extraPad = 0.13 + this.stats.stitchRadiusBonus * 0.24 + onboardingBonus;
     for (let i = this.holes.length - 1; i >= 0; i--) {
+      if (this.holes.length === 0) break;
       const h = this.holes[i];
-      // Require hole to be either ruptured or near popping (or during onboarding step 2)
+      if (!h) continue;
+      // During Beat 1 (LET IT POP), let the player watch the trap pop rather than accidentally sealing it!
+      if (this.onboarding.active && this.onboarding.step === 1) continue;
+
       const canStitch =
         h.state === 'ruptured' ||
-        h.age > 0.35 ||
+        h.age > 0.30 ||
         (this.onboarding.active && this.onboarding.step === 2);
       if (!canStitch) continue;
 
       const d = distSegmentToPoint(prev.x, prev.y, curr.x, curr.y, h.x, h.y);
-      if (d <= h.radius + extraPad && swipeDist >= 0.012) {
+      if (d <= h.radius + extraPad && swipeDist >= 0.01) {
         this.weldHoleShut(i, prev, curr);
         this.dragDidStitch = true;
+        this.dragCarveDist = 0;
+        if (this.holes.length === 0) break;
+        i = Math.min(i, this.holes.length);
       }
     }
   }
 
   private weldHoleShut(index: number, p1: Vec2, p2: Vec2): void {
     const h = this.holes[index];
+    if (!h) return;
     this.holes.splice(index, 1);
     this.stitchesTotal += 1;
 
-    // Blazing Copper-Filament StitchArc across the hole diameter
+    // Clear any onboarding Beat 2 guide slash-lines immediately on weld
+    if (this.onboarding.active && this.onboarding.step === 2) {
+      this.clearGuideStitches();
+    }
+
+    // Elastic-Overshoot Copper-Filament StitchArc across the hole diameter!
     const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
-    const span = Math.max(0.14, h.radius * 1.45);
+    const baseSpan = Math.max(0.18, h.radius * 1.72);
+    const arcId = this.nextEntityId++;
     this.stitches.push({
-      id: this.nextEntityId++,
-      x1: h.x - Math.cos(angle) * span,
-      y1: h.y - Math.sin(angle) * span,
-      x2: h.x + Math.cos(angle) * span,
-      y2: h.y + Math.sin(angle) * span,
-      life: 0.42,
-      maxLife: 0.42,
+      id: arcId,
+      x1: h.x - Math.cos(angle) * baseSpan * 1.24,
+      y1: h.y - Math.sin(angle) * baseSpan * 1.24,
+      x2: h.x + Math.cos(angle) * baseSpan * 1.24,
+      y2: h.y + Math.sin(angle) * baseSpan * 1.24,
+      life: 0.46,
+      maxLife: 0.46,
       isTesla: false,
     });
+    this.stitchMeta.set(arcId, {
+      cx: h.x,
+      cy: h.y,
+      angle,
+      baseSpan,
+      isGuide: false,
+    });
 
-    // Heal the membrane cleanly
-    this.fluid.applyHealPatch(h.x, h.y, h.radius + 0.18, this.stats.stitchHealAmount);
-    this.renderer.spawnBurstParticles(h.x, h.y, '#ffbe6b', 16);
-    this.audio.playSfx('sfx_stitch_weld', 1.0 + Math.min(0.25, h.radius), 0.95);
-    this.haptic(22);
+    // GREED-VS-SURVIVAL: BRINK WELD x3 (dangerRatio >= 0.48) vs CLUTCH WELD (wide/dangerous/battle-scarred tear)!
+    const isBrink = h.dangerRatio >= 0.48;
+    const isClutch = isBrink || h.dangerRatio >= 0.32 || h.radius >= 0.24 || (h.kills >= 1 && h.radius >= 0.19);
+    const brinkRadiusMult = isBrink ? 1.35 : 1.0;
+    const overdriveMult = this.overdriveActive ? 1.5 : 1.0;
 
-    const isClutch = h.dangerRatio > 0.55;
-    const pts = Math.round((isClutch ? 650 : 280) * this.stats.shredScoreMultiplier);
+    // Heal the membrane cleanly with elastic capillary snap-back wave
+    this.fluid.applyHealPatch(h.x, h.y, h.radius + 0.22 * brinkRadiusMult, this.stats.stitchHealAmount);
+
+    if (isClutch) {
+      this.clutchWeldsTotal += 1;
+      this.tiltRecoil.x = clamp(this.tiltRecoil.x + h.x * (isBrink ? 0.38 : 0.28), -0.4, 0.4);
+      this.tiltRecoil.y = clamp(this.tiltRecoil.y + h.y * (isBrink ? 0.38 : 0.28), -0.4, 0.4);
+      // Snappy 38-45ms Hades/Smash-Hit micro-freeze + blinding liquid-gold radial shockwave + brass/glass-harp chord!
+      this.hitstopTimer = Math.max(this.hitstopTimer, isBrink ? 0.045 : 0.038);
+      this.hitstopFlash = 1.0;
+      this.cameraPunch = Math.max(this.cameraPunch, isBrink ? 0.96 : 0.88);
+      this.shakeAmount = Math.min(1.0, this.shakeAmount + (isBrink ? 0.86 : 0.74));
+
+      this.fluid.applyPearlWave(h.x, h.y, 0.62 * brinkRadiusMult, isBrink ? 1.55 : 1.35);
+      this.spawnPulse(h.x, h.y, 0.74 * brinkRadiusMult, '#ffd86b', isBrink ? 1.48 : 1.35);
+      this.spawnPulse(h.x, h.y, 0.48 * brinkRadiusMult, '#ffffff', 1.18);
+      this.renderer.spawnBurstParticles(h.x, h.y, '#ffd86b', isBrink ? 42 : 32);
+      this.renderer.spawnBurstParticles(h.x, h.y, '#ffffff', isBrink ? 20 : 14);
+      this.playSfxSpatial('sfx_stitch_weld', isBrink ? 1.38 : 1.24, 1.0, h.x);
+      if (isBrink) this.playBrinkAudio(h.x);
+      else this.playClutchAudio(h.x);
+      this.haptic(isBrink ? 24 : 18);
+
+      // Liquid-gold shockwave blasts & stuns nearby enemies + shatters Prism Sentinel shields!
+      const blastR = 0.54 * brinkRadiusMult;
+      for (const enemy of this.enemies) {
+        const dx = enemy.x - h.x;
+        const dy = enemy.y - h.y;
+        const d = Math.hypot(dx, dy);
+        if (d < blastR) {
+          const f = 1 - d / blastR;
+          const inv = 1 / Math.max(0.01, d);
+          enemy.vx += dx * inv * (2.6 * f);
+          enemy.vy += dy * inv * (2.6 * f);
+          enemy.stunTimer = Math.max(enemy.stunTimer, 1.25 * f);
+          if (enemy.armorShield > 0) {
+            enemy.armorShield = 0;
+            this.renderer.spawnBurstParticles(enemy.x, enemy.y, '#63e8ff', 14);
+          }
+        }
+      }
+      // Clutch/Brink Weld Super-Wave also slams nearby Bosses for huge risk-reward damage!
+      if (this.boss && Math.hypot(this.boss.x - h.x, this.boss.y - h.y) < 0.64 * brinkRadiusMult) {
+        this.damageBoss(isBrink ? 190 : 135, isBrink ? 'BRINK BLAST' : 'CLUTCH BLAST');
+      }
+      this.addResonance(isBrink ? 0.52 : 0.38);
+    } else {
+      this.spawnPulse(h.x, h.y, h.radius + 0.24, '#f4b572', 0.65);
+      this.renderer.spawnBurstParticles(h.x, h.y, '#ffbe6b', 18);
+      this.renderer.spawnBurstParticles(h.x, h.y, '#ffffff', 8);
+      this.playStitchAudio(false, h.radius, h.x);
+      this.haptic(12);
+      this.cameraPunch = Math.max(this.cameraPunch, 0.22);
+      this.shakeAmount = Math.min(1.0, this.shakeAmount + 0.14);
+      this.addResonance(0.10);
+    }
+
+    const inSolarFocal =
+      this.act.number === 1 &&
+      this.focalSpot !== null &&
+      Math.hypot(h.x - this.focalSpot.x, h.y - this.focalSpot.y) <= this.focalSpot.radius + h.radius * 0.65;
+    const solarMult = inSolarFocal ? 2.0 : 1.0;
+
+    const baseWeldPts = isBrink ? 1100 : isClutch ? 620 : 240;
+    const pts = Math.round(baseWeldPts * this.stats.shredScoreMultiplier * overdriveMult * solarMult);
     this.score += pts;
-    this.pearlCharge = Math.min(1, this.pearlCharge + (isClutch ? 0.45 : 0.2));
+    this.pearlCharge = Math.min(1, this.pearlCharge + (isBrink ? 0.72 : isClutch ? 0.55 : 0.24) + (inSolarFocal ? 0.3 : 0));
     this.checkPearlRefill();
 
-    this.spawnCallout(
-      h.x,
-      h.y,
-      isClutch ? `CLUTCH WELD +${pts}` : `STITCH +${pts}`,
-      isClutch ? '#ffd166' : '#f3b178',
-      isClutch ? 1.15 : 0.92
-    );
+    if (isBrink) {
+      this.spawnCallout(h.x, h.y + 0.08, `BRINK WELD ×3 +${pts}`, '#ffe680', 1.16);
+    } else if (inSolarFocal) {
+      this.spawnPulse(h.x, h.y, 0.52, '#ffe066', 1.1);
+      this.renderer.spawnBurstParticles(h.x, h.y, '#ffe066', 20);
+      this.spawnCallout(h.x, h.y + 0.08, `2× SOLAR SCORCH +${pts}`, '#ffe066', 1.14);
+    } else {
+      this.spawnCallout(
+        h.x,
+        h.y,
+        isClutch ? `CLUTCH WELD +${pts}` : `SEALED +${pts}`,
+        isClutch ? '#ffd86b' : '#f3b178',
+        isClutch ? 1.15 : 0.95
+      );
+    }
+
+    // ACT 3 (BOREALIS SANCTUARY): Sealing a tear flash-freezes nearby enemies into brittle Smash-Hit crystal ice!
+    if (this.act.number === 3 && !this.onboarding.active) {
+      let frozeAny = false;
+      for (const enemy of this.enemies) {
+        if (Math.hypot(enemy.x - h.x, enemy.y - h.y) <= h.radius + 0.44) {
+          this.frozenEnemies.set(enemy.id, 3.2);
+          enemy.stunTimer = Math.max(enemy.stunTimer, 3.2);
+          enemy.vx *= 0.15;
+          enemy.vy *= 0.15;
+          this.renderer.spawnBurstParticles(enemy.x, enemy.y, '#7df9ff', 12);
+          frozeAny = true;
+        }
+      }
+      if (frozeAny) {
+        this.spawnPulse(h.x, h.y, h.radius + 0.42, '#7df9ff', 0.95);
+        this.spawnCallout(h.x, h.y + 0.14, 'CRYO FREEZE!', '#7df9ff', 1.05);
+      }
+    }
+
+    // PRISM ZONE SYMPHONIC CASCADE: Slashing a hole during Zone chain-links ALL nearby holes & queues escalating finale!
+    if (this.overdriveActive && !this.onboarding.active) {
+      this.queueZoneCascade(h.x, h.y, isClutch ? 680 : 380, '#ffd86b');
+      this.triggerPrismZoneChainLink(h.x, h.y);
+    }
 
     // REAGENT: Tesla Filament chain-lightning on stitch!
     if (this.stats.stitchLightningDamage > 0) {
@@ -1151,14 +1828,132 @@ export class GameController implements IGameController {
     // REAGENT: Zero-Point Catalyst free Marangoni Pearl on large/ruptured stitch!
     if (this.stats.zeroPointSurge && (h.state === 'ruptured' || h.radius >= 0.14)) {
       this.detonatePearlWaveAt(h.x, h.y, 0.48 * this.stats.pearlRadiusScale, 1.15, '#ffe184', false);
-      this.spawnCallout(h.x, h.y + 0.08, 'ZERO-POINT SURGE!', '#ffe184', 1.2);
+      this.spawnCallout(h.x, h.y + 0.08, 'ZERO-POINT!', '#ffe184', 1.15);
     }
 
-    // Onboarding Step 2 completion
+    // SIGNATURE MECHANIC: DOUBLE SUTURE VIOLIN-STRING FILAMENT SLICING (1.35x reach on BRINK WELD!)
+    // If another hole or a Tension Pin lies along/near this slash, snap a taut copper-gold string that slices enemies between them!
+    if (!this.onboarding.active) {
+      this.tryTriggerDoubleSuture(h.x, h.y, angle, brinkRadiusMult);
+    }
+
+    // Onboarding Beat 2 completion -> Beat 3 (TAP FOR SHOCKWAVE)
     if (this.onboarding.active && this.onboarding.step === 2) {
       this.advanceOnboarding(3);
     }
     this.hudDirty = true;
+  }
+
+  private tryTriggerDoubleSuture(ox: number, oy: number, slashAngle: number, reachMult = 1.0): void {
+    // 1. Prefer linking to a second nearby hole (snapping BOTH shut into one slicing violin string!)
+    let targetX: number | null = null;
+    let targetY: number | null = null;
+    let linkedHoleIdx = -1;
+    let bestDist = 0.88 * reachMult;
+
+    for (let i = 0; i < this.holes.length; i++) {
+      const other = this.holes[i];
+      if (!other) continue;
+      const d = Math.hypot(other.x - ox, other.y - oy);
+      if (d > 0.12 && d < bestDist) {
+        bestDist = d;
+        targetX = other.x;
+        targetY = other.y;
+        linkedHoleIdx = i;
+      }
+    }
+
+    // 2. Otherwise link cleanly to a nearby Tension Pin anchor!
+    if (targetX === null) {
+      let pinDist = 0.78 * reachMult;
+      for (const f of this.chamber.features) {
+        if (f.kind !== 'pin') continue;
+        const d = Math.hypot(f.x - ox, f.y - oy);
+        if (d > 0.14 && d < pinDist) {
+          pinDist = d;
+          targetX = f.x;
+          targetY = f.y;
+        }
+      }
+    }
+
+    if (targetX === null || targetY === null) return;
+
+    // If linked to a second hole, weld that hole shut simultaneously!
+    if (linkedHoleIdx >= 0 && this.holes[linkedHoleIdx]) {
+      const h2 = this.holes[linkedHoleIdx];
+      this.holes.splice(linkedHoleIdx, 1);
+      this.stitchesTotal += 1;
+      this.fluid.applyHealPatch(h2.x, h2.y, h2.radius + 0.18, this.stats.stitchHealAmount);
+      this.renderer.spawnBurstParticles(h2.x, h2.y, '#ffd86b', 18);
+    }
+
+    // Snap a taut, gleaming copper-gold violin-string filament across the membrane!
+    const midX = (ox + targetX) * 0.5;
+    const midY = (oy + targetY) * 0.5;
+    const len = Math.hypot(targetX - ox, targetY - oy);
+    const linkAngle = Math.atan2(targetY - oy, targetX - ox) || slashAngle;
+    const sutureId = this.nextEntityId++;
+    this.stitches.push({
+      id: sutureId,
+      x1: ox,
+      y1: oy,
+      x2: targetX,
+      y2: targetY,
+      life: 0.62,
+      maxLife: 0.62,
+      isTesla: false,
+    });
+    this.stitchMeta.set(sutureId, {
+      cx: midX,
+      cy: midY,
+      angle: linkAngle,
+      baseSpan: len * 0.5,
+      isGuide: false,
+    });
+
+    // Ripple 3D liquid wave along the plucked string midpoint
+    this.fluid.applyWaveRipple(midX, midY, 0.24, 1.9);
+    this.spawnPulse(midX, midY, 0.42, '#ffd86b', 1.1);
+    this.renderer.spawnBurstParticles(midX, midY, '#ffd86b', 22);
+    this.playSutureAudio(midX);
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.036);
+    this.hitstopFlash = Math.max(this.hitstopFlash, 0.92);
+    this.cameraPunch = Math.max(this.cameraPunch, 0.76);
+    this.tiltRecoil.x = clamp(this.tiltRecoil.x + midX * 0.3, -0.4, 0.4);
+    this.tiltRecoil.y = clamp(this.tiltRecoil.y + midY * 0.3, -0.4, 0.4);
+    this.haptic(18);
+
+    // Slice EVERY enemy crossing the taut violin string!
+    let slicedCount = 0;
+    for (let ei = this.enemies.length - 1; ei >= 0; ei--) {
+      const e = this.enemies[ei];
+      if (!e) continue;
+      const distToString = distSegmentToPoint(ox, oy, targetX, targetY, e.x, e.y);
+      if (distToString <= e.radius + 0.095) {
+        e.armorShield = 0;
+        slicedCount += 1;
+        this.shredEnemy(e, '#ffd86b', 'SUTURE');
+      }
+    }
+
+    // Slice Boss if the taut filament cuts across it!
+    if (this.boss && distSegmentToPoint(ox, oy, targetX, targetY, this.boss.x, this.boss.y) <= 0.24) {
+      this.damageBoss(145, 'SUTURE SLICE');
+    }
+
+    const hasSutureHarmony = detectActiveSynergies(this.activeReagents).some((s) => s.id === 'suture_harmony');
+    const sutureSynergyMult = hasSutureHarmony ? 1.35 : 1.0;
+    const bonusPts = Math.round((420 + slicedCount * 160) * this.stats.shredScoreMultiplier * sutureSynergyMult);
+    this.score += bonusPts;
+    this.addResonance(0.28);
+    this.spawnCallout(
+      midX,
+      midY + 0.08,
+      hasSutureHarmony ? `SUTURE HARMONY +${bonusPts}` : `DOUBLE SUTURE +${bonusPts}`,
+      '#ffd86b',
+      1.15
+    );
   }
 
   private fireTeslaStitchArcs(ox: number, oy: number, damage: number): void {
@@ -1184,7 +1979,7 @@ export class GameController implements IGameController {
       c.enemy.armorShield = 0;
       c.enemy.hp -= damage;
       c.enemy.stunTimer = Math.max(c.enemy.stunTimer, 0.8);
-      this.renderer.spawnBurstParticles(c.enemy.x, c.enemy.y, '#9be8ff', 10);
+      this.renderer.spawnBurstParticles(c.enemy.x, c.enemy.y, '#9be8ff', 12);
       if (c.enemy.hp <= 0) {
         this.shredEnemy(c.enemy, '#9be8ff', 'TESLA');
       }
@@ -1206,28 +2001,38 @@ export class GameController implements IGameController {
     }
 
     if (zappedAny) {
-      this.audio.playSfx('sfx_tesla_arc', 1.05, 0.92);
+      this.playSfxSpatial('sfx_tesla_arc', 1.05, 0.92, ox);
     }
   }
 
   private fireSurfactantPearl(x: number, y: number): void {
     if (this.pearls <= 0) {
-      this.spawnCallout(x, y, 'RECHARGING PEARL', '#d4b8ff', 0.8);
+      this.spawnCallout(x, y, 'RECHARGING PEARL', '#d4b8ff', 0.82);
       return;
     }
 
     this.pearls -= 1;
-    const radius = 0.44 * this.stats.pearlRadiusScale;
-    this.detonatePearlWaveAt(x, y, radius, 1.0, '#ff8fe8', true);
+    const isOnboardingFinale = this.onboarding.active && this.onboarding.step === 3;
+    const radius = (isOnboardingFinale ? 0.62 : 0.46) * this.stats.pearlRadiusScale;
+    const strength = isOnboardingFinale ? 1.3 : 1.05;
+    this.detonatePearlWaveAt(x, y, radius, strength, '#ff8fe8', true);
+
+    if (isOnboardingFinale) {
+      // Layered secondary rainbow ring for unmistakable Beat 3 spectacle
+      this.spawnPulse(x, y, radius * 1.15, '#63e8ff', 1.05);
+      this.cameraPunch = Math.max(this.cameraPunch, 0.42);
+      this.shakeAmount = Math.min(1.0, this.shakeAmount + 0.3);
+      this.playSubThumpAudio(0.7, 118);
+    }
 
     // REAGENT: Bipolar Surfactant delayed 2nd wave
     if (this.stats.pearlDoubleWave) {
       this.delayedWaves.push({
         x,
         y,
-        timer: 0.26,
+        timer: 0.25,
         radius: radius * 1.08,
-        strength: 0.9,
+        strength: 0.92,
         colorHex: '#63e8ff',
       });
     }
@@ -1248,8 +2053,8 @@ export class GameController implements IGameController {
       }
     }
 
-    // Onboarding Step 3 completion -> Done!
-    if (this.onboarding.active && this.onboarding.step === 3) {
+    // Onboarding Beat 3 completion -> Awakening Done!
+    if (isOnboardingFinale) {
       this.advanceOnboarding(4);
     }
     this.hudDirty = true;
@@ -1265,50 +2070,55 @@ export class GameController implements IGameController {
   ): void {
     this.fluid.applyPearlWave(x, y, radius, strength);
     this.spawnPulse(x, y, radius, colorHex, strength);
-    this.renderer.spawnBurstParticles(x, y, colorHex, 18);
+    this.renderer.spawnBurstParticles(x, y, colorHex, 20);
+    this.renderer.spawnBurstParticles(x, y, '#8ceeff', 10);
     if (playSfx) {
-      this.audio.playSfx('sfx_pearl_pop', 1.0, 0.95);
-      this.haptic(18);
+      this.playSfxSpatial('sfx_pearl_pop', 1.0, 0.98, x);
+      this.haptic(8);
     }
 
-    // Push enemies, crack Prism Sentinel shields, stun leeches
+    // Blast enemies outward, crack Prism Sentinel shields, stun leeches
     for (const enemy of this.enemies) {
       const dx = enemy.x - x;
       const dy = enemy.y - y;
       const d = Math.hypot(dx, dy);
-      if (d < radius + 0.08) {
-        const f = 1 - d / (radius + 0.08);
+      if (d < radius + 0.12) {
+        const f = 1 - d / (radius + 0.12);
         const nx = d > 0.001 ? dx / d : 1;
         const ny = d > 0.001 ? dy / d : 0;
-        enemy.vx += nx * (1.85 * f * strength);
-        enemy.vy += ny * (1.85 * f * strength);
-        enemy.stunTimer = Math.max(enemy.stunTimer, 0.9 * f);
+        enemy.vx += nx * (2.25 * f * strength);
+        enemy.vy += ny * (2.25 * f * strength);
+        enemy.stunTimer = Math.max(enemy.stunTimer, 1.05 * f);
         if (enemy.armorShield > 0) {
           enemy.armorShield = 0;
-          this.spawnCallout(enemy.x, enemy.y, 'SHIELD CRACKED!', '#63e8ff', 0.95);
-          this.renderer.spawnBurstParticles(enemy.x, enemy.y, '#63e8ff', 14);
+          this.spawnCallout(enemy.x, enemy.y, 'SHIELD BROKEN!', '#63e8ff', 0.98);
+          this.renderer.spawnBurstParticles(enemy.x, enemy.y, '#63e8ff', 16);
         }
       }
     }
 
     // Shrink nearby holes slightly to buy surgical breathing room
     for (let i = this.holes.length - 1; i >= 0; i--) {
+      if (this.holes.length === 0) break;
       const h = this.holes[i];
+      if (!h) continue;
       const d = Math.hypot(h.x - x, h.y - y);
       if (d < radius) {
         if (h.state === 'metastable') {
           h.metaTimer = Math.min(h.metaDuration + 0.5, h.metaTimer + 0.55);
         } else {
-          h.radius = Math.max(0.05, h.radius * 0.84);
+          h.radius = Math.max(0.05, h.radius * 0.82);
         }
       }
     }
 
-    // Boss interactions: crack Helios prism aperture, compress Lung pressure dome, stagger bosses
+    // Boss interactions: COUNTER-SLICE telegraph interrupt + crack Helios aperture / compress Lung dome!
     if (this.boss) {
       const bd = Math.hypot(this.boss.x - x, this.boss.y - y);
       if (bd < radius + 0.22) {
-        if (this.boss.def.id === 'boss_helios') {
+        if (this.bossTelegraphed) {
+          this.triggerBossCounterSlice(this.boss);
+        } else if (this.boss.def.id === 'boss_helios') {
           this.boss.vulnerableTimer = 3.8;
           this.damageBoss(95, 'REFRACT CRACK');
         } else if (this.boss.def.id === 'boss_lung') {
@@ -1324,16 +2134,20 @@ export class GameController implements IGameController {
   private collectDew(index: number): void {
     const dew = this.dews[index];
     this.dews.splice(index, 1);
-    const bonusMult = this.stats.shredScoreMultiplier * (1 + this.stats.goldWaveSpeedBonus);
+    const overdriveMult = this.overdriveActive ? 2.0 : 1.0;
+    const bonusMult = this.stats.shredScoreMultiplier * (1 + this.stats.goldWaveSpeedBonus) * overdriveMult;
     const pts = Math.round(dew.value * bonusMult);
     this.score += pts;
-    this.pearlCharge = Math.min(1, this.pearlCharge + 0.35);
+    this.pearlCharge = Math.min(1, this.pearlCharge + 0.38);
     this.checkPearlRefill();
+    this.addResonance(0.07);
 
-    this.fluid.applyHealPatch(dew.x, dew.y, 0.16, 95);
-    this.renderer.spawnBurstParticles(dew.x, dew.y, '#ffe184', 12);
-    this.audio.playSfx('sfx_pearl_pop', 1.38, 0.65);
-    this.spawnCallout(dew.x, dew.y, `DEW +${pts}`, '#ffe184', 0.88);
+    this.fluid.applyHealPatch(dew.x, dew.y, 0.17, 105);
+    this.spawnPulse(dew.x, dew.y, 0.18, '#ffe184', 0.55);
+    this.renderer.spawnBurstParticles(dew.x, dew.y, '#ffe184', 14);
+    this.playSfxSpatial('sfx_pearl_pop', 1.42, 0.68, dew.x);
+    this.haptic(8);
+    this.spawnCallout(dew.x, dew.y, `DEW +${pts}`, '#ffe184', 0.9);
 
     // REAGENT: Volatile Dew mini-burst
     if (this.stats.dewExplodeRadius > 0) {
@@ -1369,17 +2183,37 @@ export class GameController implements IGameController {
 
     if (this.phase === 'title' || this.phase === 'atlas' || this.phase === 'atelier' || this.phase === 'codex' || this.phase === 'settings') {
       this.simTime += dt;
-      // Gentle living optical swirl on the Start Screen 3D membrane
-      if (!this.pointerDown && Math.floor(this.simTime * 2) !== Math.floor((this.simTime - dt) * 2)) {
-        const a = this.simTime * 0.7;
-        this.fluid.applyStylusStroke(
-          Math.cos(a) * 0.42,
-          Math.sin(a * 0.8) * 0.36,
-          -Math.sin(a) * 0.025,
-          Math.cos(a * 0.8) * 0.025,
-          0.42,
-          0.08
-        );
+      // Smooth live 3D parallax sway on the Start Screen sunlit conservatory dome!
+      const titlePx = this.pointerDown ? this.pointerPos.x : Math.sin(this.simTime * 0.45) * 0.18;
+      const titlePy = this.pointerDown ? this.pointerPos.y : Math.cos(this.simTime * 0.35) * 0.12;
+      const pLerpTitle = Math.min(1, dt * 4.5);
+      this.parallaxFocus.x += (titlePx - this.parallaxFocus.x) * pLerpTitle;
+      this.parallaxFocus.y += (titlePy - this.parallaxFocus.y) * pLerpTitle;
+      if (!this.pointerDown) {
+        if (Math.floor(this.simTime * 2) !== Math.floor((this.simTime - dt) * 2)) {
+          const a = this.simTime * 0.7;
+          this.fluid.applyStylusStroke(
+            Math.cos(a) * 0.42,
+            Math.sin(a * 0.8) * 0.36,
+            -Math.sin(a) * 0.025,
+            Math.cos(a * 0.8) * 0.025,
+            0.42,
+            0.08
+          );
+        }
+        // Alive Start Screen: gentle harmonic shimmer pulse every ~2.6s (instantly overridden by player touch)
+        this.titleAmbientPulseTimer -= dt;
+        if (this.titleAmbientPulseTimer <= 0) {
+          this.titleAmbientPulseTimer = 2.6 + Math.sin(this.simTime * 1.1) * 0.25;
+          const ang = this.simTime * 0.82;
+          const rx = Math.cos(ang) * 0.32;
+          const ry = Math.sin(ang * 0.74) * 0.26;
+          this.fluid.applyPearlWave(rx, ry, 0.28, 0.24);
+          this.fluid.applyWaveRipple(rx, ry, 0.22, 0.55);
+          this.spawnPulse(rx, ry, 0.34, '#ffe699', 0.44);
+        }
+      } else {
+        this.titleAmbientPulseTimer = 2.4;
       }
       this.fluid.step(dt, this.chamber);
       this.updatePulses(dt);
@@ -1388,36 +2222,98 @@ export class GameController implements IGameController {
     }
 
     if (this.phase !== 'playing') {
+      if (this.phase === 'victory') {
+        // Keep the liquid dome serenely shimmering during the Victory Celebration orbit!
+        this.simTime += dt;
+        this.titleAmbientPulseTimer -= dt;
+        if (this.titleAmbientPulseTimer <= 0) {
+          this.titleAmbientPulseTimer = 2.4;
+          const ang = this.simTime * 0.9;
+          const rx = Math.cos(ang) * 0.28;
+          const ry = Math.sin(ang * 0.8) * 0.24;
+          this.fluid.applyPearlWave(rx, ry, 0.3, 0.26);
+          this.spawnPulse(rx, ry, 0.38, '#ffd86b', 0.48);
+        }
+        this.fluid.step(dt * 0.65, this.chamber);
+      }
       this.updatePulses(dt);
       this.updateCallouts(dt);
       this.renderNow(dt);
       return;
     }
 
-    // Hitstop freeze-frame (electric 50ms pop/shred punch!)
-    this.hitstopFlash = Math.max(0, this.hitstopFlash - dt * 6.5);
-    this.shakeAmount = Math.max(0, this.shakeAmount - dt * 3.8);
+    // Visceral 80ms Hitstop Freeze-Frame + Micro-Camera Punch / Zoom / Rainbow Chain Bloom decay!
+    this.hitstopFlash = Math.max(0, this.hitstopFlash - dt * 5.8);
+    this.shakeAmount = Math.max(0, this.shakeAmount - dt * 3.6);
+    this.cameraPunch = Math.max(0, this.cameraPunch - dt * 5.2);
+    this.chainBloom = Math.max(0, this.chainBloom - dt * 1.9);
+    // Damped 3D gimbal tilt recoil & smooth thumb/boss 3D parallax sway focus
+    const recoilDecay = Math.pow(0.06, dt);
+    this.tiltRecoil.x *= recoilDecay;
+    this.tiltRecoil.y *= recoilDecay;
+    const targetPx = this.pointerDown ? this.pointerPos.x : this.boss ? this.boss.x * 0.55 : 0;
+    const targetPy = this.pointerDown ? this.pointerPos.y : this.boss ? this.boss.y * 0.55 : 0;
+    const pLerp = Math.min(1, dt * 4.2);
+    this.parallaxFocus.x += (targetPx - this.parallaxFocus.x) * pLerp;
+    this.parallaxFocus.y += (targetPy - this.parallaxFocus.y) * pLerp;
+    const targetZoom = this.overdriveActive ? 0.65 : this.boss && this.boss.hitFlash > 0.35 ? 0.45 : 0;
+    this.cameraZoom += (targetZoom - this.cameraZoom) * Math.min(1, dt * 4.5);
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
-      this.renderNow(dt * 0.15);
+      this.renderNow(dt * 0.08);
       return;
     }
 
     this.simTime += dt;
     this.wakeCarveCooldown = Math.max(0, this.wakeCarveCooldown - dt);
     this.moltenSpawnCooldown = Math.max(0, this.moltenSpawnCooldown - dt);
+    this.rimBreachCooldown = Math.max(0, this.rimBreachCooldown - dt);
+    if (this.bossPhaseBannerTimer > 0) {
+      this.bossPhaseBannerTimer = Math.max(0, this.bossPhaseBannerTimer - dt);
+      if (this.bossPhaseBannerTimer <= 0 && this.bossPhaseBanner) {
+        this.bossPhaseBanner = '';
+        this.hudDirty = true;
+      }
+    }
 
     if (this.chainDecayTimer > 0) {
       this.chainDecayTimer -= dt;
       if (this.chainDecayTimer <= 0) {
         this.chain = 0;
+        this.shredStreak = 0;
         this.hudDirty = true;
       }
     }
 
-    // Passive pearl recharge (faster with Pearl Reservoir bonus)
+    // Update 5.5-Second PRISM ZONE Fever Mode + Balatro-style Sequential Symphonic Cascade Climax!
+    if (this.overdriveActive) {
+      this.overdriveTimer -= dt;
+      this.resonance = clamp(this.overdriveTimer / 5.5, 0, 1);
+      if (this.overdriveTimer <= 0) {
+        this.overdriveActive = false;
+        this.overdriveTimer = 0;
+        this.resonance = 0;
+        // Begin sequential escalating Symphonic Cascade detonation (x2 -> x4 -> x8 -> x16 -> x32!!)
+        if (this.zoneCascadeQueue.length > 0) {
+          this.zoneCascadeStep = 0;
+          this.zoneCascadeTimer = 0.02;
+        }
+        this.hudDirty = true;
+      }
+    } else if (this.resonance > 0) {
+      this.resonanceIdleTimer += dt;
+      if (this.resonanceIdleTimer > 3.5) {
+        this.resonance = Math.max(0, this.resonance - dt * 0.022);
+      }
+    }
+
+    if (this.zoneCascadeQueue.length > 0 && !this.overdriveActive) {
+      this.stepZoneCascadeResolution(dt);
+    }
+
+    // Passive pearl recharge
     if (this.pearls < this.stats.maxPearls) {
-      const rate = this.stats.maxPearls > 3 ? 0.135 : 0.095;
+      const rate = this.stats.maxPearls > 3 ? 0.14 : 0.105;
       this.pearlCharge += dt * rate;
       this.checkPearlRefill();
     }
@@ -1425,7 +2321,15 @@ export class GameController implements IGameController {
     // Step fluid PDE
     this.fluid.step(dt, this.chamber);
 
-    // Chamber feature hazards (sunbeams, twin drops, molten spontaneous pockets)
+    // Interactive 4-Beat Onboarding choreography & in-world animated cues
+    if (this.onboarding.active) {
+      this.updateOnboardingBeats(dt);
+    } else {
+      // 5 Act-Unique Environmental Mechanics (Solar Focal, Monsoon Rain, Borealis Cryo, Desert Wind, Eclipse Spiral)
+      this.updateActMechanics(dt);
+    }
+
+    // Chamber feature hazards
     this.updateChamberFeatures(dt);
 
     // Delayed Bipolar Surfactant waves & Prism Split bouncing micro-pearls
@@ -1435,23 +2339,35 @@ export class GameController implements IGameController {
     // Spawners
     this.updateSpawners(dt);
 
-    // Entities
+    // Entities (0.42x dramatic Tetris-Effect bullet-time during 5.5s PRISM ZONE!)
+    const enemyDt = this.overdriveActive ? dt * 0.42 : dt;
     this.updateDews(dt);
-    this.updateEnemies(dt);
-    this.updateBoss(dt);
+    this.updateEnemies(enemyDt);
+    this.updateBoss(enemyDt);
     this.updateHolesAndRims(dt);
     this.updateStitches(dt);
     this.updatePulses(dt);
     this.updateCallouts(dt);
 
-    // Audio tension tracks max rim danger or Boss Phase 3 frenzy
+    // Audio tension tracks rim danger / Boss frenzy; adaptive harmonic shimmer tracks Chains & Prism Overdrive!
     const bossTension = this.boss ? (this.boss.phaseIndex === 2 ? 0.72 : this.boss.phaseIndex === 1 ? 0.38 : 0.15) : 0;
-    this.audio.setTension(Math.max(this.rimDanger, bossTension));
+    const crescendoTension = this.crescendoTriggered ? 0.32 : 0;
+    this.audio.setTension(Math.max(this.rimDanger, bossTension, crescendoTension));
+    this.setComboAudioIntensity(this.chain, this.overdriveActive);
+
+    // Final 18-second Kinetic Crescendo on non-boss chambers!
+    if (!this.boss && !this.onboarding.active && !this.crescendoTriggered && this.timeRemaining <= 18 && this.timeRemaining > 2) {
+      this.crescendoTriggered = true;
+      this.cameraPunch = Math.max(this.cameraPunch, 0.42);
+      this.spawnPulse(0, 0, 0.88, '#ffd86b', 1.0);
+      this.spawnCallout(0, 0.16, 'FINAL CRESCENDO!', '#ffd86b', 1.15);
+      this.spawnDewAt(0, 0);
+      this.spawnPredatorPack();
+    }
 
     // Chamber timer / Victory check
     if (this.phase === 'playing') {
       if (!this.boss) {
-        // Hold timer gently during active First Touch onboarding so new players never feel rushed
         if (!this.onboarding.active) {
           this.timeRemaining -= dt;
         }
@@ -1477,9 +2393,34 @@ export class GameController implements IGameController {
     this.renderNow(dt);
   }
 
+  private getOnboardingCuePoints(): { target: Vec2 | null; pathEnd: Vec2 | null } {
+    if (!this.onboarding.active) return { target: null, pathEnd: null };
+    if (this.onboarding.step === 0) {
+      return { target: { x: -0.32, y: 0.02 }, pathEnd: { x: 0.28, y: 0.02 } };
+    }
+    if (this.onboarding.step === 1) {
+      const h = this.holes[0];
+      return { target: h ? { x: h.x, y: h.y } : { x: 0, y: 0 }, pathEnd: null };
+    }
+    if (this.onboarding.step === 2) {
+      const h = this.holes[0];
+      if (!h) return { target: { x: 0, y: 0 }, pathEnd: null };
+      const span = Math.max(0.24, h.radius * 1.65);
+      return {
+        target: { x: h.x - span * 0.88, y: h.y - span * 0.45 },
+        pathEnd: { x: h.x + span * 0.88, y: h.y + span * 0.45 },
+      };
+    }
+    if (this.onboarding.step === 3) {
+      return { target: { x: 0, y: 0 }, pathEnd: null };
+    }
+    return { target: null, pathEnd: null };
+  }
+
   private renderNow(dt: number): void {
     const activeThemeId = this.previewThemeId ?? this.save.activeTheme;
-    const frame: RenderFrameData = {
+    const cue = this.getOnboardingCuePoints();
+    const frame: GameplayRenderFrameData = {
       time: this.simTime,
       chamber: this.chamber,
       theme: THEMES[activeThemeId],
@@ -1497,8 +2438,390 @@ export class GameController implements IGameController {
       shakeAmount: this.shakeAmount,
       fluid: this.fluid,
       isTitleMode: this.phase === 'title' || this.phase === 'atelier',
+      cameraPunch: this.cameraPunch,
+      cameraZoom: this.cameraZoom,
+      chainBloom: this.chainBloom,
+      hitstopActive: this.hitstopTimer > 0,
+      onboardingStep: this.onboarding.active ? this.onboarding.step : 4,
+      onboardingTarget: cue.target,
+      onboardingPathEnd: cue.pathEnd,
+      resonance: this.resonance,
+      overdriveActive: this.overdriveActive,
+      zoneActive: this.overdriveActive,
+      feverProgress: this.resonance,
+      actIndex: this.previewActIndex ?? (this.phase === 'title' || this.phase === 'atelier' ? 1 : this.act.number),
+      combo: this.chain,
+      focalSpot: this.phase === 'playing' ? this.focalSpot : null,
+      vesselTilt: {
+        x: clamp(this.chamber.gravitySlope.x + this.tiltRecoil.x + (this.desertWindActive ? this.desertWindDir.x * 0.28 : 0), -0.58, 0.58),
+        y: clamp(this.chamber.gravitySlope.y + this.tiltRecoil.y + (this.desertWindActive ? this.desertWindDir.y * 0.28 : 0), -0.58, 0.58),
+      },
+      parallaxTarget: { ...this.parallaxFocus },
+      isVictoryMode: this.phase === 'victory',
     };
     this.renderer.render(frame, dt);
+  }
+
+  private addResonance(amount: number): void {
+    if (this.onboarding.active || this.overdriveActive) return;
+    const hasPrismSynergy = detectActiveSynergies(this.activeReagents).some((s) => s.id === 'prism_synergy');
+    this.resonanceIdleTimer = 0;
+    this.resonance = clamp(this.resonance + amount * (hasPrismSynergy ? 1.24 : 1.0), 0, 1);
+    if (this.resonance >= 1.0) {
+      this.triggerOverdrive();
+    }
+    this.hudDirty = true;
+  }
+
+  private triggerOverdrive(): void {
+    this.overdriveActive = true;
+    this.overdriveTimer = 5.5;
+    this.resonance = 1.0;
+    this.zoneCascadeQueue = [];
+    this.zoneCascadeStep = 0;
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.048);
+    this.hitstopFlash = 1.0;
+    this.cameraPunch = 0.96;
+    this.shakeAmount = Math.min(1.0, this.shakeAmount + 0.68);
+
+    this.fluid.applyPearlWave(0, 0, 0.92, 1.15);
+    this.spawnPulse(0, 0, 0.96, '#ffd86b', 1.35);
+    this.spawnPulse(0, 0, 0.68, '#ff7be8', 1.18);
+    this.renderer.spawnBurstParticles(0, 0, '#ffd86b', 32);
+    this.renderer.spawnBurstParticles(0, 0, '#63e8ff', 18);
+    this.playOverdriveAudio();
+    this.haptic(24);
+
+    this.callouts = [];
+    this.spawnCallout(0, 0.16, 'PRISM ZONE!', '#ffd86b', 1.16);
+    this.hudDirty = true;
+  }
+
+  private queueZoneCascade(x: number, y: number, basePts: number, color: string): void {
+    if (this.zoneCascadeQueue.length < 8) {
+      this.zoneCascadeQueue.push({ x, y, basePts, color });
+    }
+  }
+
+  private triggerPrismZoneChainLink(ox: number, oy: number): void {
+    // Chain-link ALL nearby open/metastable holes into a gleaming golden Symphonic Cascade!
+    for (let i = this.holes.length - 1; i >= 0; i--) {
+      const h2 = this.holes[i];
+      if (!h2) continue;
+      if (Math.hypot(h2.x - ox, h2.y - oy) <= 1.35) {
+        this.holes.splice(i, 1);
+        this.stitchesTotal += 1;
+        this.fluid.applyHealPatch(h2.x, h2.y, h2.radius + 0.22, this.stats.stitchHealAmount);
+        this.stitches.push({
+          id: this.nextEntityId++,
+          x1: ox,
+          y1: oy,
+          x2: h2.x,
+          y2: h2.y,
+          life: 0.72,
+          maxLife: 0.72,
+          isTesla: false,
+        });
+        this.renderer.spawnBurstParticles(h2.x, h2.y, '#ffd86b', 20);
+        this.queueZoneCascade(h2.x, h2.y, 480, '#ffd86b');
+      }
+    }
+  }
+
+  private stepZoneCascadeResolution(dt: number): void {
+    this.zoneCascadeTimer -= dt;
+    if (this.zoneCascadeTimer > 0) return;
+
+    const ev = this.zoneCascadeQueue.shift();
+    if (!ev) return;
+
+    this.zoneCascadeStep += 1;
+    this.zoneCascadeTimer = 0.14;
+    // Escalate cleanly: x2 -> x4 -> x8 -> x16 -> x32!!
+    const tier = Math.min(6, this.zoneCascadeStep + 1);
+    const mult = Math.pow(2, tier - 1); // 2, 4, 8, 16, 32
+    this.chain = Math.max(this.chain, tier);
+    this.bestChainInRun = Math.max(this.bestChainInRun, tier);
+    this.chainDecayTimer = 2.8;
+
+    const pts = Math.round(ev.basePts * Math.min(8, mult * 0.45) * this.stats.shredScoreMultiplier);
+    this.score += pts;
+    this.chainBloom = Math.min(1.0, 0.55 + tier * 0.1);
+    this.cameraPunch = Math.max(this.cameraPunch, 0.45 + tier * 0.1);
+    this.hitstopFlash = Math.max(this.hitstopFlash, 0.85);
+    this.fluid.applyPearlWave(ev.x, ev.y, 0.48, 0.95);
+    this.spawnPulse(ev.x, ev.y, 0.58 + tier * 0.06, tier >= 6 ? '#ff8fe8' : '#ffd86b', 1.25);
+    this.renderer.spawnBurstParticles(ev.x, ev.y, ev.color, 22 + tier * 4);
+    this.playZoneCascadeAudio(this.zoneCascadeStep, ev.x);
+    this.haptic(18);
+
+    const label = tier >= 6 ? `32× PRISM +${pts}` : `${mult}× CASCADE +${pts}`;
+    this.spawnCallout(ev.x, ev.y, label, tier >= 6 ? '#ff8fe8' : '#ffd86b', 1.14);
+    this.hudDirty = true;
+  }
+
+  // ---------- 5 ACT-UNIQUE ENVIRONMENTAL MECHANICS ----------
+
+  private updateActMechanics(dt: number): void {
+    const actNum = this.act.number;
+
+    if (actNum === 1) {
+      // ACT 1 (SOLAR CONSERVATORY): Showcase golden Sunbeam Focal Spot near center first, then glide in figure-8!
+      const glideT = Math.max(0, this.simTime - 10);
+      const fx = glideT <= 0 ? Math.sin(this.simTime * 0.5) * 0.14 : Math.sin(glideT * 0.42) * 0.4;
+      const fy = glideT <= 0 ? 0.04 + Math.cos(this.simTime * 0.5) * 0.08 : Math.sin(glideT * 0.84) * 0.25;
+      this.focalSpot = { x: fx, y: fy, radius: 0.25 };
+      this.actMechanicTimer -= dt;
+      if (this.actMechanicTimer <= 0) {
+        this.actMechanicTimer = 1.25;
+        this.spawnPulse(fx, fy, 0.27, '#ffe066', 0.68);
+      }
+    } else if (actNum === 2) {
+      // ACT 2 (MONSOON OBSERVATORY): Periodic Monsoon Raindrop Rings -> slash through for THUNDER CHAIN!
+      this.focalSpot = null;
+      this.actMechanicTimer -= dt;
+      if (this.actMechanicTimer <= 0 && this.monsoonRings.length < 3) {
+        this.actMechanicTimer = 2.8;
+        const ang = this.rng() * Math.PI * 2;
+        const r = 0.18 + this.rng() * 0.42;
+        const rx = Math.cos(ang) * r;
+        const ry = Math.sin(ang) * r;
+        this.monsoonRings.push({ id: this.nextEntityId++, x: rx, y: ry, radius: 0.18, life: 4.0 });
+        this.fluid.applyWaveRipple(rx, ry, 0.22, -1.6);
+        this.spawnPulse(rx, ry, 0.28, '#63d8ff', 0.85);
+        this.playSfxSpatial('sfx_pearl_pop', 1.55, 0.5, rx);
+      }
+      for (let i = this.monsoonRings.length - 1; i >= 0; i--) {
+        const ring = this.monsoonRings[i];
+        ring.life -= dt;
+        if (Math.floor(ring.life * 1.4) !== Math.floor((ring.life + dt) * 1.4)) {
+          this.spawnPulse(ring.x, ring.y, 0.2, '#63d8ff', 0.55);
+        }
+        if (ring.life <= 0) this.monsoonRings.splice(i, 1);
+      }
+    } else if (actNum === 3) {
+      // ACT 3 (BOREALIS SANCTUARY): Tick down Cryo-Frozen enemies awaiting Smash-Hit slash shatter!
+      this.focalSpot = null;
+      for (const [eid, rem] of this.frozenEnemies.entries()) {
+        if (rem - dt <= 0) this.frozenEnemies.delete(eid);
+        else this.frozenEnemies.set(eid, rem - dt);
+      }
+    } else if (actNum === 4) {
+      // ACT 4 (VERMILION MIRAGE): Rhythmic Desert Wind Gusts physically tilting the 3D gimbal & herding enemies!
+      this.focalSpot = null;
+      this.desertWindTimer -= dt;
+      if (this.desertWindTimer <= 0) {
+        this.desertWindActive = !this.desertWindActive;
+        if (this.desertWindActive) {
+          this.desertWindTimer = 2.2;
+          const ang = this.rng() * Math.PI * 2;
+          this.desertWindDir = { x: Math.cos(ang), y: Math.sin(ang) };
+          this.spawnPulse(-this.desertWindDir.x * 0.45, -this.desertWindDir.y * 0.45, 0.62, '#ff9a62', 0.8);
+          this.spawnCallout(0, 0.22, 'DESERT GUST!', '#ffad78', 1.04);
+        } else {
+          this.desertWindTimer = 4.6;
+        }
+      }
+      if (this.desertWindActive) {
+        for (const e of this.enemies) {
+          e.vx += this.desertWindDir.x * 1.55 * dt;
+          e.vy += this.desertWindDir.y * 1.55 * dt;
+        }
+      }
+    } else if (actNum === 5) {
+      // ACT 5 (SOLAR ECLIPSE): Event Horizon Orbital Spiral Pull curving enemies for DOUBLE SUTURE slices!
+      this.focalSpot = { x: 0, y: 0, radius: 0.28 };
+      for (const e of this.enemies) {
+        const r = Math.hypot(e.x, e.y);
+        if (r > 0.12 && r < 0.82) {
+          const inv = 1 / r;
+          // Tangential orbital swirl + subtle center pull
+          e.vx += (-e.y * inv * 0.82 - e.x * inv * 0.28) * dt;
+          e.vy += (e.x * inv * 0.82 - e.y * inv * 0.28) * dt;
+        }
+      }
+    }
+  }
+
+  private trySlashActInteractions(prev: Vec2, curr: Vec2): void {
+    // ACT 2: Slashing through a Monsoon Raindrop Ring unleashes a THUNDER CHAIN!
+    if (this.act.number === 2 && this.monsoonRings.length > 0) {
+      for (let i = this.monsoonRings.length - 1; i >= 0; i--) {
+        const ring = this.monsoonRings[i];
+        if (distSegmentToPoint(prev.x, prev.y, curr.x, curr.y, ring.x, ring.y) <= ring.radius + 0.08) {
+          this.monsoonRings.splice(i, 1);
+          this.dragDidStitch = true;
+          this.fireTeslaStitchArcs(ring.x, ring.y, 75);
+          this.fluid.applyPearlWave(ring.x, ring.y, 0.42, 0.95);
+          this.spawnPulse(ring.x, ring.y, 0.56, '#7df9ff', 1.2);
+          this.score += Math.round(350 * this.stats.shredScoreMultiplier);
+          this.addResonance(0.18);
+          this.haptic(12);
+          this.spawnCallout(ring.x, ring.y, 'THUNDER CHAIN!', '#7df9ff', 1.12);
+          this.hudDirty = true;
+        }
+      }
+    }
+
+    // ACT 3: Slashing across a Cryo-Frozen enemy shatters it like Smash Hit crystal glass!
+    if (this.act.number === 3 && this.frozenEnemies.size > 0) {
+      for (let ei = this.enemies.length - 1; ei >= 0; ei--) {
+        const e = this.enemies[ei];
+        if (!e || !this.frozenEnemies.has(e.id)) continue;
+        if (distSegmentToPoint(prev.x, prev.y, curr.x, curr.y, e.x, e.y) <= e.radius + 0.11) {
+          this.frozenEnemies.delete(e.id);
+          this.dragDidStitch = true;
+          e.armorShield = 0;
+          this.renderer.spawnBurstParticles(e.x, e.y, '#7df9ff', 36);
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.038);
+          this.playCryoShatterAudio(e.x);
+          this.haptic(18);
+          this.shredEnemy(e, '#7df9ff', 'CRYO SHATTER');
+        }
+      }
+    }
+
+    // BOSS COUNTER-PLAY BONUS: Slashing straight across a Boss during its telegraphed hazard window triggers COUNTER-SLICE!
+    if (this.boss && this.bossTelegraphed && !this.onboarding.active) {
+      if (distSegmentToPoint(prev.x, prev.y, curr.x, curr.y, this.boss.x, this.boss.y) <= 0.24) {
+        this.dragDidStitch = true;
+        this.triggerBossCounterSlice(this.boss);
+      }
+    }
+  }
+
+  private triggerBossCounterSlice(boss: BossRuntime): void {
+    this.bossTelegraphed = false;
+    boss.attackTimer += 1.65;
+    boss.vulnerableTimer = Math.max(boss.vulnerableTimer, 2.8);
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.036);
+    this.hitstopFlash = 1.0;
+    this.cameraPunch = Math.max(this.cameraPunch, 0.78);
+    this.score += Math.round(650 * this.stats.shredScoreMultiplier);
+    this.addResonance(0.24);
+    this.spawnPulse(boss.x, boss.y, 0.56, '#7df9ff', 1.25);
+    this.renderer.spawnBurstParticles(boss.x, boss.y, '#7df9ff', 28);
+    this.playSutureAudio(boss.x);
+    this.haptic(18);
+    this.damageBoss(125, 'COUNTER-SLICE', true);
+    this.spawnCallout(boss.x, clamp(boss.y + 0.2, -0.45, 0.52), 'COUNTER-SLICE +650', '#7df9ff', 1.15);
+    this.hudDirty = true;
+  }
+
+  // ---------- 4-BEAT INTERACTIVE SHOW-DON'T-TELL ONBOARDING ----------
+
+  private updateOnboardingBeats(dt: number): void {
+    this.onboardingPulseTimer -= dt;
+    this.onboardingGuidePhase = (this.onboardingGuidePhase + dt * 0.72) % 1;
+
+    if (this.onboarding.step === 0) {
+      // Beat 0: Animated ghost drag wave right on the liquid + pulsing start target zone
+      if (!this.pointerDown) {
+        const t = this.onboardingGuidePhase;
+        const gx = -0.32 + t * 0.60;
+        const gy = 0.02 + Math.sin(t * Math.PI) * 0.06;
+        this.fluid.applyStylusStroke(gx, gy, 0.024, 0.002, 0.48, 0.05);
+        if (this.onboardingPulseTimer <= 0) {
+          this.onboardingPulseTimer = 0.95;
+          this.spawnPulse(-0.32, 0.02, 0.24, '#ffe184', 0.85);
+        }
+      }
+      return;
+    }
+
+    if (this.onboarding.step === 1) {
+      // Beat 1 (LET IT POP): Keep a crackling pocket + guide the spider right onto its rim!
+      let h = this.holes[0];
+      if (!h) {
+        h = this.trySpawnMetastableHole(-0.04, 0.02, 0.062, 0.8) ?? this.holes[0];
+      }
+      if (this.enemies.length === 0 && h) {
+        const ang = Math.atan2(-h.y, -h.x) + 0.35;
+        this.spawnEnemyAt('capillary_spider', clamp(h.x + Math.cos(ang) * 0.16, -0.6, 0.6), clamp(h.y + Math.sin(ang) * 0.16, -0.6, 0.6));
+      }
+      if (h) {
+        if (h.state === 'metastable') {
+          this.onboarding.stepProgress = clamp(1 - h.metaTimer / Math.max(0.1, h.metaDuration), 0.1, 0.95);
+        } else {
+          this.onboarding.stepProgress = 0.95;
+        }
+        // Gently lure Beat 1's spider onto the pocket rim so the player ALWAYS witnesses the shred!
+        const spider = this.enemies[0];
+        if (spider) {
+          const dx = h.x - spider.x;
+          const dy = h.y - spider.y;
+          const d = Math.hypot(dx, dy) + 0.001;
+          const desiredDist = h.state === 'ruptured' ? h.radius * 0.85 : 0.11;
+          if (d > desiredDist) {
+            spider.vx += (dx / d) * 3.2 * dt;
+            spider.vy += (dy / d) * 3.2 * dt;
+          }
+        }
+        if (this.onboardingPulseTimer <= 0) {
+          this.onboardingPulseTimer = 0.7;
+          this.spawnPulse(h.x, h.y, h.radius + 0.14, '#ffffff', 0.65);
+        }
+      }
+      return;
+    }
+
+    if (this.onboarding.step === 2) {
+      // Beat 2 (SLASH TO SEAL): Flash unmistakable animated slash-line directly across the black hole!
+      let h = this.holes[0];
+      if (!h) {
+        const spawned = this.trySpawnMetastableHole(0, -0.02, 0.09, 0.12);
+        if (spawned) {
+          spawned.state = 'ruptured';
+          spawned.radius = 0.14;
+          h = spawned;
+        }
+      }
+      if (h && this.onboardingPulseTimer <= 0) {
+        this.onboardingPulseTimer = 0.85;
+        const span = Math.max(0.24, h.radius * 1.65);
+        const angle = 0.48;
+        const guideId = this.nextEntityId++;
+        this.stitches.push({
+          id: guideId,
+          x1: h.x - Math.cos(angle) * span,
+          y1: h.y - Math.sin(angle) * span,
+          x2: h.x + Math.cos(angle) * span,
+          y2: h.y + Math.sin(angle) * span,
+          life: 0.68,
+          maxLife: 0.68,
+          isTesla: false,
+        });
+        this.stitchMeta.set(guideId, {
+          cx: h.x,
+          cy: h.y,
+          angle,
+          baseSpan: span,
+          isGuide: true,
+        });
+        this.spawnPulse(h.x, h.y, h.radius + 0.16, '#ffd166', 0.78);
+      }
+      return;
+    }
+
+    if (this.onboarding.step === 3) {
+      // Beat 3 (TAP FOR SHOCKWAVE): Rhythmic iridescent TAP pulse right at center + 2 flanking spiders
+      if (this.pearls < 1) this.pearls = this.stats.maxPearls;
+      if (this.onboardingPulseTimer <= 0) {
+        this.onboardingPulseTimer = 0.82;
+        this.spawnPulse(0, 0, 0.34, '#ff8fe8', 0.9);
+        this.spawnPulse(0, 0, 0.22, '#63e8ff', 0.75);
+      }
+    }
+  }
+
+  private clearGuideStitches(): void {
+    for (let i = this.stitches.length - 1; i >= 0; i--) {
+      const meta = this.stitchMeta.get(this.stitches[i].id);
+      if (meta?.isGuide) {
+        this.stitchMeta.delete(this.stitches[i].id);
+        this.stitches.splice(i, 1);
+      }
+    }
   }
 
   private updateChamberFeatures(dt: number): void {
@@ -1525,7 +2848,6 @@ export class GameController implements IGameController {
       }
     }
 
-    // Twin-Plane Droplets plunging from upper ring
     for (const tracker of this.twinDropTrackers) {
       tracker.timer -= dt;
       if (tracker.timer <= 0) {
@@ -1534,10 +2856,10 @@ export class GameController implements IGameController {
         const fy = tracker.feature.y + (this.rng() - 0.5) * 0.24;
         this.fluid.applyLeechDrain(fx, fy, 0.14, 155);
         this.spawnPulse(fx, fy, 0.26, '#63d8ff', 0.8);
-        this.audio.playSfx('sfx_pearl_pop', 0.72, 0.7);
+        this.playSfxSpatial('sfx_pearl_pop', 0.72, 0.7, fx);
         this.spawnDewAt(fx + 0.08, fy - 0.06);
         if (this.fluid.sampleThicknessNm(fx, fy) < 35) {
-          this.trySpawnMetastableHole(fx, fy, 0.05);
+          this.trySpawnMetastableHole(fx, fy, 0.052);
         }
       }
     }
@@ -1572,10 +2894,9 @@ export class GameController implements IGameController {
         mp.y = ny * 0.82;
         mp.bouncesLeft -= 1;
         this.detonatePearlWaveAt(mp.x, mp.y, 0.22, 0.55, '#c792ff', false);
-        this.audio.playSfx('sfx_pearl_pop', 1.45, 0.45);
+        this.playSfxSpatial('sfx_pearl_pop', 1.45, 0.45, mp.x);
       }
 
-      // Hit enemies on contact
       for (const e of this.enemies) {
         if (Math.hypot(e.x - mp.x, e.y - mp.y) < e.radius + 0.07) {
           e.armorShield = 0;
@@ -1595,23 +2916,77 @@ export class GameController implements IGameController {
 
   private updateSpawners(dt: number): void {
     this.dewSpawnTimer -= dt;
-    if (this.dewSpawnTimer <= 0 && this.dews.length < 3) {
-      this.dewSpawnTimer = 4.2 + this.rng() * 2.2;
+    if (this.dewSpawnTimer <= 0 && this.dews.length < 4 && !this.onboarding.active) {
+      this.dewSpawnTimer = 3.2 + this.rng() * 1.6;
       this.spawnDew();
     }
 
-    // Guided onboarding keeps enemy density gentle & readable
     if (this.onboarding.active) {
-      if (this.onboarding.step === 1 && this.enemies.length === 0) {
-        this.spawnEnemyAt('capillary_spider', 0.22, 0.16);
-      }
       return;
     }
 
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0 && this.enemies.length < this.chamber.maxEnemies) {
-      this.spawnTimer = this.chamber.spawnIntervalSec * (0.85 + this.rng() * 0.3);
-      this.spawnEnemy();
+      const sparseScale = this.enemies.length <= 1 ? 0.55 : this.crescendoTriggered ? 0.74 : 1.0;
+      const roomForPack = this.chamber.maxEnemies - this.enemies.length >= 2 && !this.boss;
+      if (roomForPack && (this.enemies.length <= 2 || this.crescendoTriggered || this.packWaveCounter % 2 === 0)) {
+        // Escalating Kinetic Wave Gauntlet: Triads -> Pincer Rings -> Climax Swarm Convergences!
+        this.spawnPredatorPack();
+        this.spawnTimer = this.chamber.spawnIntervalSec * 1.12 * sparseScale;
+      } else {
+        this.spawnEnemy();
+        this.spawnTimer = this.chamber.spawnIntervalSec * sparseScale * (0.82 + this.rng() * 0.26);
+      }
+      this.packWaveCounter += 1;
+    }
+  }
+
+  private spawnPredatorPack(): void {
+    const mix = this.chamber.enemyMix;
+    const baseAng = this.rng() * Math.PI * 2;
+    const available = Math.max(1, this.chamber.maxEnemies - this.enemies.length);
+    const elapsedRatio = 1 - clamp(this.timeRemaining / Math.max(1, this.chamber.durationSec), 0, 1);
+    const r = 0.72;
+
+    // Seed a tempting golden Dew node near the pack's convergence point to bait 4x/8x/16x multi-shreds!
+    if (this.dews.length < 4) {
+      const dewR = this.crescendoTriggered ? 0.14 : 0.24;
+      this.spawnDewAt(Math.cos(baseAng) * dewR, Math.sin(baseAng) * dewR);
+    }
+
+    if ((this.crescendoTriggered || elapsedRatio > 0.38) && available >= 4 && this.packWaveCounter % 2 === 1) {
+      // WAVE 2 / CRESCENDO: 4-Enemy Pincer Ring converging from opposite arcs onto center!
+      const kindA = mix[0] ?? 'capillary_spider';
+      const kindB = mix[Math.min(mix.length - 1, 1)] ?? 'capillary_spider';
+      const ringAngles = [baseAng - 0.16, baseAng + 0.16, baseAng + Math.PI - 0.16, baseAng + Math.PI + 0.16];
+      ringAngles.forEach((a, idx) => {
+        this.spawnEnemyAt(idx % 2 === 0 ? kindA : kindB, Math.cos(a) * r, Math.sin(a) * r);
+      });
+      return;
+    }
+
+    const packSize = Math.min(available, this.packWaveCounter % 3 === 0 || this.crescendoTriggered ? 3 : 2);
+    if (packSize === 3) {
+      // Tight Triangle Triad rushing inward together
+      const leadKind = mix[0] ?? 'capillary_spider';
+      const flankKind = mix[Math.min(mix.length - 1, Math.floor(this.rng() * mix.length))] ?? 'capillary_spider';
+      const offsets: Array<[number, number, EnemyKind]> = [
+        [0, 0.0, leadKind],
+        [-0.22, 0.05, leadKind],
+        [0.22, 0.05, flankKind],
+      ];
+      for (const [dAng, dR, kind] of offsets) {
+        const a = baseAng + dAng;
+        const rr = r + dR;
+        this.spawnEnemyAt(kind, Math.cos(a) * rr, Math.sin(a) * rr);
+      }
+    } else {
+      // Flanking Pincer Pair converging from adjacent arcs
+      for (let i = 0; i < packSize; i++) {
+        const kind = mix[Math.floor(this.rng() * mix.length)] ?? 'capillary_spider';
+        const a = baseAng + (i === 0 ? -0.28 : 0.28);
+        this.spawnEnemyAt(kind, Math.cos(a) * r, Math.sin(a) * r);
+      }
     }
   }
 
@@ -1632,20 +3007,21 @@ export class GameController implements IGameController {
       thermal_mite: 55,
     };
     const radMap: Record<EnemyKind, number> = {
-      capillary_spider: 0.052,
-      meniscus_leech: 0.058,
-      prism_sentinel: 0.064,
-      rival_skimmer: 0.056,
-      thermal_mite: 0.048,
+      capillary_spider: 0.056,
+      meniscus_leech: 0.062,
+      prism_sentinel: 0.068,
+      rival_skimmer: 0.06,
+      thermal_mite: 0.052,
     };
 
+    const id = this.nextEntityId++;
     this.enemies.push({
-      id: this.nextEntityId++,
+      id,
       kind,
       x,
       y,
-      vx: -x * 0.15,
-      vy: -y * 0.15,
+      vx: -x * 0.24,
+      vy: -y * 0.24,
       hp: hpMap[kind],
       maxHp: hpMap[kind],
       radius: radMap[kind],
@@ -1655,11 +3031,13 @@ export class GameController implements IGameController {
       armorShield: kind === 'prism_sentinel' ? 1 : 0,
       trailTimer: 0,
     });
+    // Crisp spawn entrance ring telegraph on the film
+    this.spawnPulse(x, y, 0.14, kind === 'prism_sentinel' ? '#63e8ff' : '#ff6b8b', 0.45);
   }
 
   private spawnDew(): void {
     const ang = this.rng() * Math.PI * 2;
-    const r = 0.22 + this.rng() * 0.44;
+    const r = 0.2 + this.rng() * 0.44;
     this.spawnDewAt(Math.cos(ang) * r, Math.sin(ang) * r);
   }
 
@@ -1673,9 +3051,9 @@ export class GameController implements IGameController {
       vx: 0,
       vy: 0,
       targetBand: band,
-      life: 11,
-      maxLife: 11,
-      value: 240,
+      life: 11.5,
+      maxLife: 11.5,
+      value: 250,
     });
   }
 
@@ -1687,11 +3065,30 @@ export class GameController implements IGameController {
         this.dews.splice(i, 1);
         continue;
       }
-      // Surf gently along thickness gradient
+      // Surf eagerly along thickness gradients & Gold crests
       const grad = this.fluid.sampleGradient(dew.x, dew.y);
-      const speedMult = 1 + this.stats.goldWaveSpeedBonus;
-      dew.vx = (dew.vx + grad.x * 0.00045 * speedMult) * Math.pow(0.92, dt * 60);
-      dew.vy = (dew.vy + grad.y * 0.00045 * speedMult) * Math.pow(0.92, dt * 60);
+      const localNm = this.fluid.sampleThicknessNm(dew.x, dew.y);
+      const goldSurfBoost = localNm >= 200 && localNm <= 475 ? 1.45 : 1.0;
+      const speedMult = (1 + this.stats.goldWaveSpeedBonus) * goldSurfBoost;
+      dew.vx = (dew.vx + grad.x * 0.00058 * speedMult) * Math.pow(0.91, dt * 60);
+      dew.vy = (dew.vy + grad.y * 0.00058 * speedMult) * Math.pow(0.91, dt * 60);
+
+      // Gentle ongoing magnetism toward active dragging stylus when riding a crest
+      if (this.pointerDown) {
+        const dx = this.pointerPos.x - dew.x;
+        const dy = this.pointerPos.y - dew.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 0.135) {
+          this.collectDew(i);
+          continue;
+        }
+        if (d < 0.34) {
+          const pull = (1 - d / 0.34) * 2.6 * goldSurfBoost;
+          dew.vx += (dx / (d + 0.01)) * pull * dt;
+          dew.vy += (dy / (d + 0.01)) * pull * dt;
+        }
+      }
+
       dew.x += dew.vx * dt;
       dew.y += dew.vy * dt;
 
@@ -1709,21 +3106,20 @@ export class GameController implements IGameController {
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       if (e.hp <= 0) {
+        this.enemyTelegraphed.delete(e.id);
         this.enemies.splice(i, 1);
         continue;
       }
 
-      e.phase += dt * 3.2;
+      e.phase += dt * 3.6;
       e.stunTimer = Math.max(0, e.stunTimer - dt);
       const localNm = this.fluid.sampleThicknessNm(e.x, e.y);
 
-      // Thick Emerald (>450nm) slows predators; Amber Viscosity strengthens the bog!
       const emeraldSlow = localNm > 450 ? 0.62 - this.stats.emeraldSlowBoost * 0.5 : 1.0;
       const frostSlow =
         e.kind === 'thermal_mite' && this.isNearFeatureKind(e.x, e.y, 'frost_vent', 1.15) ? 0.45 : 1.0;
       e.slowFactor = clamp(emeraldSlow * frostSlow, 0.25, 1.0);
 
-      // Sunbeam caustic scorching & Solar Caustic Lens reagent burning on thick Gold/Magenta ridges
       const inSunbeam = this.isNearFeatureKind(e.x, e.y, 'sunbeam', 1.0);
       if (inSunbeam && localNm > 260) {
         const dps = 36 + this.stats.causticBurnDps;
@@ -1741,7 +3137,6 @@ export class GameController implements IGameController {
         continue;
       }
 
-      // Magnetic Copper Pins pull predators inward
       if (this.stats.pinGravityPull > 0) {
         for (const f of this.chamber.features) {
           if (f.kind !== 'pin') continue;
@@ -1759,14 +3154,18 @@ export class GameController implements IGameController {
         this.stepEnemyBehavior(e, dt, localNm);
       }
 
-      // Integrate velocity with viscous damping
       const damp = Math.pow(0.91, dt * 60);
       e.vx *= damp;
       e.vy *= damp;
       e.x += e.vx * dt;
       e.y += e.vy * dt;
 
-      // Keep inside copper frame & bounce off pins
+      // Subtle 3D creature-stride capillary dimple into the living soap film
+      const eSpd = Math.hypot(e.vx, e.vy);
+      if (eSpd > 0.14) {
+        this.fluid.applyWaveRipple(e.x, e.y, e.radius * 1.6, -Math.min(0.45, eSpd * 0.38) * dt * 14);
+      }
+
       const r = Math.hypot(e.x, e.y);
       if (r > 0.84) {
         const nx = e.x / r;
@@ -1794,59 +3193,74 @@ export class GameController implements IGameController {
     const drainResist = localNm < 150 ? 1 - this.stats.silverDrainResist : 1;
 
     if (e.kind === 'capillary_spider') {
-      // Skitter toward player stylus or center, weaving gracefully
-      const tx = this.pointerDown ? this.pointerPos.x : Math.sin(this.simTime * 0.9 + e.id) * 0.35;
-      const ty = this.pointerDown ? this.pointerPos.y : Math.cos(this.simTime * 0.8 + e.id) * 0.35;
+      // Rush player stylus or cluster eagerly around nearest Dew node to form lucrative multi-shred packs!
+      let tx = Math.sin(this.simTime * 0.95 + e.id) * 0.34;
+      let ty = Math.cos(this.simTime * 0.85 + e.id) * 0.34;
+      if (this.pointerDown) {
+        tx = this.pointerPos.x;
+        ty = this.pointerPos.y;
+      } else if (this.dews.length > 0) {
+        const targetDew = this.dews[e.id % this.dews.length];
+        tx = targetDew.x;
+        ty = targetDew.y;
+      }
       const dx = tx - e.x;
       const dy = ty - e.y;
       const d = Math.hypot(dx, dy) + 0.001;
-      const speed = 0.62 * e.slowFactor;
-      e.vx += ((dx / d) * speed + Math.cos(e.phase * 2) * 0.14) * dt * 2.4;
-      e.vy += ((dy / d) * speed + Math.sin(e.phase * 2) * 0.14) * dt * 2.4;
+      const speed = 0.72 * e.slowFactor;
+      e.vx += ((dx / d) * speed + Math.cos(e.phase * 2.1) * 0.14) * dt * 2.6;
+      e.vy += ((dy / d) * speed + Math.sin(e.phase * 2.1) * 0.14) * dt * 2.6;
     } else if (e.kind === 'meniscus_leech') {
-      // Drift slowly toward mid-ring, anchor, and drain thickness toward Newton Black!
       const r = Math.hypot(e.x, e.y);
-      if (r > 0.48) {
-        e.vx += (-e.x / r) * 0.25 * e.slowFactor * dt * 2.2;
-        e.vy += (-e.y / r) * 0.25 * e.slowFactor * dt * 2.2;
+      if (r > 0.46) {
+        e.vx += (-e.x / r) * 0.28 * e.slowFactor * dt * 2.3;
+        e.vy += (-e.y / r) * 0.28 * e.slowFactor * dt * 2.3;
       }
-      this.fluid.applyLeechDrain(e.x, e.y, 0.11, 56 * drainResist * dt);
+      this.fluid.applyLeechDrain(e.x, e.y, 0.11, 58 * drainResist * dt);
       e.trailTimer += dt;
-      if (e.trailTimer > 2.2 && localNm < 34) {
+      // Snappy telegraph ring 0.45s before leech pops a dark hole
+      if (e.trailTimer > 1.75 && localNm < 75 && !this.enemyTelegraphed.has(e.id)) {
+        this.enemyTelegraphed.add(e.id);
+        this.spawnPulse(e.x, e.y, 0.17, '#e642ff', 0.72);
+      }
+      if (e.trailTimer > 2.2 && localNm < 38) {
         e.trailTimer = 0;
-        this.trySpawnMetastableHole(e.x, e.y, 0.052);
+        this.enemyTelegraphed.delete(e.id);
+        this.trySpawnMetastableHole(e.x, e.y, 0.054);
       }
     } else if (e.kind === 'prism_sentinel') {
-      // Orbit smoothly at mid-radius, deflecting weak pushes while shielded
-      const ang = Math.atan2(e.y, e.x) + dt * 0.55 * e.slowFactor;
+      const ang = Math.atan2(e.y, e.x) + dt * 0.58 * e.slowFactor;
       const targetR = 0.42 + Math.sin(e.phase * 0.7) * 0.16;
       const tx = Math.cos(ang) * targetR;
       const ty = Math.sin(ang) * targetR;
-      e.vx += (tx - e.x) * 1.9 * dt;
-      e.vy += (ty - e.y) * 1.9 * dt;
+      e.vx += (tx - e.x) * 2.0 * dt;
+      e.vy += (ty - e.y) * 2.0 * dt;
       this.fluid.applyLeechDrain(e.x, e.y, 0.08, 22 * drainResist * dt);
     } else if (e.kind === 'rival_skimmer') {
-      // Sweeps fast figure-8 arcs and carves its own dangerous thin wakes!
-      const tx = Math.sin(this.simTime * 0.85 + e.id * 1.7) * 0.62;
-      const ty = Math.sin(this.simTime * 1.7 + e.id * 1.1) * 0.46;
+      const tx = Math.sin(this.simTime * 0.9 + e.id * 1.7) * 0.62;
+      const ty = Math.sin(this.simTime * 1.8 + e.id * 1.1) * 0.46;
       const dx = tx - e.x;
       const dy = ty - e.y;
       const d = Math.hypot(dx, dy) + 0.001;
-      e.vx += (dx / d) * 0.95 * e.slowFactor * dt * 2.6;
-      e.vy += (dy / d) * 0.95 * e.slowFactor * dt * 2.6;
-      this.fluid.applyLeechDrain(e.x - e.vx * 0.06, e.y - e.vy * 0.06, 0.09, 44 * drainResist * dt);
+      e.vx += (dx / d) * 1.02 * e.slowFactor * dt * 2.7;
+      e.vy += (dy / d) * 1.02 * e.slowFactor * dt * 2.7;
+      this.fluid.applyLeechDrain(e.x - e.vx * 0.06, e.y - e.vy * 0.06, 0.09, 46 * drainResist * dt);
       e.trailTimer += dt;
-      if (e.trailTimer > 3.2 && localNm < 38) {
+      if (e.trailTimer > 2.7 && localNm < 80 && !this.enemyTelegraphed.has(e.id)) {
+        this.enemyTelegraphed.add(e.id);
+        this.spawnPulse(e.x, e.y, 0.16, '#ff52d9', 0.72);
+      }
+      if (e.trailTimer > 3.15 && localNm < 42) {
         e.trailTimer = 0;
-        this.trySpawnMetastableHole(e.x, e.y, 0.052);
+        this.enemyTelegraphed.delete(e.id);
+        this.trySpawnMetastableHole(e.x, e.y, 0.054);
       }
     } else if (e.kind === 'thermal_mite') {
-      // Erratic high-energy ember mite; supercharged near molten vents
       const nearMolten = !this.stats.thermalShield && this.isNearFeatureKind(e.x, e.y, 'molten_vent', 1.3);
-      const boost = nearMolten ? 1.55 : 1.0;
-      const ang = e.phase * 1.4 + Math.sin(this.simTime * 2 + e.id);
-      e.vx += Math.cos(ang) * 0.75 * e.slowFactor * boost * dt * 2.4;
-      e.vy += Math.sin(ang) * 0.75 * e.slowFactor * boost * dt * 2.4;
+      const boost = nearMolten ? 1.6 : 1.05;
+      const ang = e.phase * 1.45 + Math.sin(this.simTime * 2.1 + e.id);
+      e.vx += Math.cos(ang) * 0.8 * e.slowFactor * boost * dt * 2.5;
+      e.vy += Math.sin(ang) * 0.8 * e.slowFactor * boost * dt * 2.5;
       if (!this.stats.thermalShield) {
         this.fluid.applyLeechDrain(e.x, e.y, 0.085, 38 * drainResist * dt);
       }
@@ -1856,30 +3270,122 @@ export class GameController implements IGameController {
   private shredEnemy(enemy: EnemyEntity, colorHex: string, tag?: string): void {
     const idx = this.enemies.indexOf(enemy);
     if (idx !== -1) this.enemies.splice(idx, 1);
+    this.enemyTelegraphed.delete(enemy.id);
 
     this.shredsTotal += 1;
-    this.chain = Math.min(8, this.chain + 1);
-    this.chainDecayTimer = 3.2;
+    this.shredStreak = Math.min(16, this.shredStreak + 1);
+    // Tightened god-tier chain escalation: 2x @ 2, 4x @ 4, 8x @ 6, 16x TRANSCEND @ 9+ (or 7+ in Overdrive)
+    const transcendReq = this.overdriveActive ? 7 : 9;
+    this.chain =
+      this.shredStreak >= transcendReq
+        ? 5
+        : this.shredStreak >= 6
+          ? 4
+          : this.shredStreak >= 4
+            ? 3
+            : this.shredStreak >= 2
+              ? 2
+              : 1;
+    this.chainDecayTimer = this.overdriveActive ? 2.9 : 2.55;
     this.bestChainInRun = Math.max(this.bestChainInRun, this.chain);
 
-    const pts = computeShredPoints(this.chain, this.stats.shredScoreMultiplier);
+    // Calibrated Chamber par-band scoring: solid Chamber 1 hits ~6k-14k, god-tier 16x/32x cascades soar higher!
+    const inSolarFocal =
+      this.act.number === 1 &&
+      this.focalSpot !== null &&
+      Math.hypot(enemy.x - this.focalSpot.x, enemy.y - this.focalSpot.y) <= this.focalSpot.radius + 0.08;
+    const tierBasePts = [0, 260, 480, 920, 1750, 3200, 4800][this.chain] ?? 260;
+    const overdriveMult = this.overdriveActive ? 1.5 : 1.0;
+    const solarMult = inSolarFocal ? 2.0 : 1.0;
+    const pts = Math.round(tierBasePts * this.stats.shredScoreMultiplier * overdriveMult * solarMult);
     this.score += pts;
-    this.pearlCharge += this.stats.shredPearlRefill;
+    this.pearlCharge += this.stats.shredPearlRefill + (inSolarFocal ? 0.28 : 0);
     this.checkPearlRefill();
+    this.addResonance(0.18 + Math.min(0.18, this.chain * 0.045));
+    if (this.overdriveActive) {
+      this.queueZoneCascade(enemy.x, enemy.y, tierBasePts, colorHex);
+    }
 
-    // Tight Nintendo/Supergiant 50ms hitstop + micro-shake + 3D burst particles!
-    this.hitstopTimer = 0.05;
-    this.hitstopFlash = 0.95;
-    this.shakeAmount = Math.min(1.0, this.shakeAmount + 0.34);
-    this.renderer.spawnBurstParticles(enemy.x, enemy.y, colorHex, 20);
-    this.audio.playSfx('sfx_shred_combo', 0.96 + this.chain * 0.075, 0.95);
-    this.haptic(26);
+    // Dramatic screen-edge rainbow prism bloom on 4x+ chains!
+    if (this.chain >= 3) {
+      this.chainBloom = Math.min(1.0, this.chain >= 5 ? 1.0 : this.chain === 4 ? 0.85 : 0.58);
+      this.spawnPulse(enemy.x, enemy.y, 0.52 + this.chain * 0.06, this.chain >= 5 ? '#ff7be8' : '#ffd86b', 1.15);
+      if (this.chain >= 4) {
+        this.spawnPulse(0, 0, 0.92, '#63e8ff', 0.85);
+      }
+    }
 
-    const multLabel = this.chain >= 4 ? '8× SOVEREIGN' : this.chain === 3 ? '4× CASCADE' : this.chain === 2 ? '2× CHAIN' : (tag ?? 'SHRED');
-    this.spawnCallout(enemy.x, enemy.y, `${multLabel} +${pts}`, this.chain >= 3 ? '#ffd166' : '#ffffff', 0.95 + Math.min(0.45, this.chain * 0.1));
+    // PRISM OVERDRIVE Chain-Reaction Resonance Sparks: nudge nearby enemies right into active traps!
+    if (this.overdriveActive) {
+      this.spawnPulse(enemy.x, enemy.y, 0.38, '#ffd86b', 0.95);
+      this.renderer.spawnBurstParticles(enemy.x, enemy.y, '#ffd86b', 14);
+      const nearestHole = this.holes[0];
+      for (const other of this.enemies) {
+        const d = Math.hypot(other.x - enemy.x, other.y - enemy.y);
+        if (d > 0.01 && d < 0.48) {
+          const tx = nearestHole ? nearestHole.x - other.x : enemy.x - other.x;
+          const ty = nearestHole ? nearestHole.y - other.y : enemy.y - other.y;
+          const td = Math.max(0.02, Math.hypot(tx, ty));
+          other.vx += (tx / td) * 1.45;
+          other.vy += (ty / td) * 1.45;
+        }
+      }
+    }
 
-    // Onboarding Step 1 completion -> Step 2 (Slash to Stitch)
-    if (this.onboarding.active && this.onboarding.step === 1) {
+    const isOnboardingShred = this.onboarding.active && this.onboarding.step === 1;
+    const isChainImpact = this.chain >= 2 || isOnboardingShred;
+
+    // 80ms slow-mo hitstop freeze-frame + micro-camera punch on 2x/4x/8x chain shreds & Beat 1!
+    if (this.chain >= 4) {
+      this.hitstopTimer = 0.088;
+      this.cameraPunch = 1.0;
+      this.shakeAmount = Math.min(1.0, this.shakeAmount + 0.82);
+    } else if (this.chain === 3) {
+      this.hitstopTimer = 0.082;
+      this.cameraPunch = Math.max(this.cameraPunch, 0.8);
+      this.shakeAmount = Math.min(1.0, this.shakeAmount + 0.62);
+    } else if (isChainImpact) {
+      this.hitstopTimer = 0.08;
+      this.cameraPunch = Math.max(this.cameraPunch, 0.64);
+      this.shakeAmount = Math.min(1.0, this.shakeAmount + 0.48);
+    } else {
+      this.hitstopTimer = 0.048;
+      this.cameraPunch = Math.max(this.cameraPunch, 0.36);
+      this.shakeAmount = Math.min(1.0, this.shakeAmount + 0.34);
+    }
+    this.hitstopFlash = isChainImpact ? 1.0 : 0.88;
+
+    // Layered 3D crystal shatter burst (metallic mercury + chromatic flare shards)
+    const shardCount = 22 + Math.min(18, this.chain * 4);
+    this.renderer.spawnBurstParticles(enemy.x, enemy.y, colorHex, shardCount);
+    this.renderer.spawnBurstParticles(enemy.x, enemy.y, this.chain >= 3 ? '#ffd166' : '#a8e8ff', 10);
+    this.spawnPulse(enemy.x, enemy.y, isChainImpact ? 0.28 : 0.18, this.chain >= 3 ? '#ffd166' : '#e8f6ff', isChainImpact ? 0.9 : 0.55);
+
+    // Pentatonic ascending glass-harp resonance + cathedral reverb + sub-bass punch!
+    const audioChain = isOnboardingShred ? Math.max(2, this.chain) : this.chain;
+    this.playComboAudio(audioChain, enemy.x);
+    this.haptic(isChainImpact ? 18 : 12);
+
+    const multLabel =
+      this.chain >= 5
+        ? '16× TRANSCEND'
+        : this.chain === 4
+          ? '8× SOVEREIGN'
+          : this.chain === 3
+            ? '4× CASCADE'
+            : this.chain === 2
+              ? '2× CHAIN'
+              : (tag ?? 'SHRED');
+    this.spawnCallout(
+      enemy.x,
+      enemy.y,
+      `${multLabel} +${pts}`,
+      this.chain >= 3 ? '#ffd166' : '#ffffff',
+      0.98 + Math.min(0.48, this.chain * 0.11)
+    );
+
+    // Onboarding Beat 1 completion -> Beat 2 (SLASH TO SEAL)
+    if (isOnboardingShred) {
       this.advanceOnboarding(2);
     }
     this.hudDirty = true;
@@ -1893,19 +3399,54 @@ export class GameController implements IGameController {
 
     boss.hitFlash = Math.max(0, boss.hitFlash - dt * 4.5);
     boss.vulnerableTimer = Math.max(0, boss.vulnerableTimer - dt);
+    this.bossInvulnTimer = Math.max(0, this.bossInvulnTimer - dt);
+    this.bossDamageIcd = Math.max(0, this.bossDamageIcd - dt);
     boss.angle += dt * (0.55 + boss.phaseIndex * 0.28);
+    // Physical 3D boss capillary hover indentation beneath the floating sculpture
+    this.fluid.applyWaveRipple(boss.x, boss.y, 0.18, -0.32 * dt * 12);
 
     // Check 3-Phase transitions (100% -> 66% -> 33%)
     const hpRatio = boss.hp / boss.maxHp;
     const targetPhase: 0 | 1 | 2 = hpRatio <= 0.33 ? 2 : hpRatio <= 0.66 ? 1 : 0;
     if (targetPhase > boss.phaseIndex) {
       boss.phaseIndex = targetPhase;
-      const pDef = boss.def.phases[targetPhase];
-      this.shakeAmount = 0.85;
-      this.spawnPulse(boss.x, boss.y, 0.72, '#ff5d8f', 1.15);
-      this.renderer.spawnBurstParticles(boss.x, boss.y, '#ff5d8f', 30);
-      this.audio.playSfx('sfx_boss_hit', 0.78, 1.0);
-      this.spawnCallout(boss.x, boss.y + 0.12, `PHASE ${targetPhase + 1}: ${pDef.label.toUpperCase()}`, '#ff8fab', 1.3);
+      // 1.4s Phase-Break Invulnerability + Dramatic Counter-Shockwave so every Boss phase breathes!
+      this.bossInvulnTimer = 1.4;
+      this.bossDamageIcd = 0.75;
+      boss.attackTimer = 1.35;
+      this.bossTelegraphed = false;
+      this.score += Math.round(1200 * this.stats.shredScoreMultiplier);
+
+      // Counter-Shockwave clears overlapping tears on top of the boss & ripples the entire film!
+      this.fluid.applyPearlWave(boss.x, boss.y, 0.72, 1.25);
+      for (let hi = this.holes.length - 1; hi >= 0; hi--) {
+        const hh = this.holes[hi];
+        if (Math.hypot(hh.x - boss.x, hh.y - boss.y) < 0.48) {
+          this.fluid.applyHealPatch(hh.x, hh.y, hh.radius + 0.16, 175);
+          this.holes.splice(hi, 1);
+        }
+      }
+
+      // Snappy 52ms Boss Phase Break micro-freeze + Camera Punch + Sub-Bass Cathedral Detonation!
+      this.hitstopTimer = 0.052;
+      this.hitstopFlash = 1.0;
+      this.cameraPunch = 1.0;
+      this.cameraZoom = 1.0;
+      this.shakeAmount = 0.96;
+      this.spawnPulse(boss.x, boss.y, 0.86, '#ff5d8f', 1.3);
+      this.spawnPulse(boss.x, boss.y, 0.56, '#ffd86b', 1.05);
+      this.renderer.spawnBurstParticles(boss.x, boss.y, '#ff5d8f', 36);
+      this.renderer.spawnBurstParticles(boss.x, boss.y, '#ffd166', 20);
+      this.playSfxSpatial('sfx_boss_hit', 0.76, 1.05, boss.x);
+      this.playSubThumpAudio(1.0, 82);
+      this.haptic(24);
+      // Clear noisy minor callouts so Boss Phase Break reads with unmistakable clarity
+      this.callouts = [];
+      const romanPhase = targetPhase === 1 ? 'II' : 'III';
+      const nextPhaseDef = boss.def.phases[targetPhase];
+      this.bossPhaseBanner = `PHASE ${romanPhase} · ${nextPhaseDef.label.toUpperCase()}`;
+      this.bossPhaseBannerTimer = 2.6;
+      this.spawnCallout(boss.x, clamp(boss.y + 0.24, -0.45, 0.52), `PHASE ${romanPhase} BREAK!`, '#ff8fab', 1.16);
       if (boss.def.id === 'boss_broodmother') {
         boss.silkNodes = this.buildBossSilkNodes(boss.def.id, 3 + targetPhase);
       }
@@ -1925,7 +3466,6 @@ export class GameController implements IGameController {
     } else if (boss.def.id === 'boss_helios') {
       boss.x = Math.cos(boss.angle * 0.85) * 0.36;
       boss.y = Math.sin(boss.angle * 0.85) * 0.36;
-      // Solar mirror sweep beam drains film along rotating axis
       const bx = Math.cos(boss.angle * 1.4) * 0.52;
       const by = Math.sin(boss.angle * 1.4) * 0.52;
       this.fluid.applyLeechDrain(bx, by, 0.11, (34 + boss.phaseIndex * 12) * dt);
@@ -1935,7 +3475,6 @@ export class GameController implements IGameController {
       boss.domeRadius = Math.min(0.56, boss.domeRadius + dt * (0.042 + boss.phaseIndex * 0.018));
       this.fluid.applyLeechDrain(boss.x, boss.y, boss.domeRadius * 0.9, 28 * dt);
     } else if (boss.def.id === 'boss_sovereign') {
-      // Counter-stylus mirror duelist orbits opposite the player!
       const targetX = this.pointerDown ? -this.pointerPos.x * 0.72 : Math.cos(boss.angle) * 0.44;
       const targetY = this.pointerDown ? -this.pointerPos.y * 0.72 : Math.sin(boss.angle * 1.2) * 0.42;
       const prevX = boss.x;
@@ -1946,15 +3485,21 @@ export class GameController implements IGameController {
     } else if (boss.def.id === 'boss_absolute_zero') {
       boss.x = Math.sin(boss.angle * 0.5) * 0.14;
       boss.y = Math.cos(boss.angle * 0.65) * 0.14;
-      // Cathedral-wide gentle sub-20nm draw
+      // Deep warped gravitational well plunging DOWN into the 3D liquid membrane!
+      this.fluid.applyWaveRipple(boss.x, boss.y, 0.34, -0.78 * dt * 14);
       const ringAng = boss.angle * 2.1;
       this.fluid.applyLeechDrain(Math.cos(ringAng) * 0.45, Math.sin(ringAng) * 0.45, 0.15, (42 + boss.phaseIndex * 14) * dt);
     }
 
-    // Periodic phase-escalating Boss attacks
+    // Periodic phase-escalating Boss attacks with crisp 0.75s COUNTER-SLICE telegraph window
     boss.attackTimer -= dt;
+    if (boss.attackTimer <= 0.75 && !this.bossTelegraphed) {
+      this.bossTelegraphed = true;
+      this.spawnPulse(boss.x, boss.y, 0.36, '#ff8fab', 0.88);
+    }
     if (boss.attackTimer <= 0) {
       boss.attackTimer = phaseDef.attackIntervalSec;
+      this.bossTelegraphed = false;
       this.executeBossPattern(boss, phaseDef.pattern);
     }
   }
@@ -1986,7 +3531,6 @@ export class GameController implements IGameController {
         if (i === 0) this.trySpawnMetastableHole(rx, ry, 0.055);
       }
     } else if (pattern === 'pressure_dome') {
-      // If pressure dome grew huge, erupts a radial ring of metastable blisters!
       const ringCount = 2 + boss.phaseIndex;
       for (let i = 0; i < ringCount; i++) {
         const ang = boss.angle + (i / ringCount) * Math.PI * 2;
@@ -2007,79 +3551,130 @@ export class GameController implements IGameController {
         this.trySpawnMetastableHole(Math.cos(ang) * 0.46, Math.sin(ang) * 0.46, 0.058);
       }
       this.spawnPulse(0, 0, 0.78, '#b88cff', 1.05);
-      this.audio.playSfx('sfx_meta_crackle', 0.82, 0.95);
+      this.playSfxSpatial('sfx_meta_crackle', 0.82, 0.95, 0);
     }
   }
 
-  private damageBoss(rawDamage: number, label: string): void {
+  private damageBoss(rawDamage: number, label: string, bypassIcd = false): void {
     const boss = this.boss;
-    if (!boss) return;
+    if (!boss || this.bossInvulnTimer > 0 || (!bypassIcd && this.bossDamageIcd > 0)) return;
     const vulnMult = boss.vulnerableTimer > 0 ? 1.55 : 1.0;
-    const dmg = Math.round(rawDamage * (1 + this.stats.bossDamageBonus) * vulnMult);
+    const maxSingleHit = Math.round(boss.maxHp * 0.22);
+    const dmg = Math.min(maxSingleHit, Math.round(rawDamage * (1 + this.stats.bossDamageBonus) * vulnMult));
     boss.hp = Math.max(0, boss.hp - dmg);
     boss.hitFlash = 1.0;
-    this.score += Math.round(dmg * 1.8 * this.stats.shredScoreMultiplier);
-    this.hitstopTimer = 0.045;
-    this.hitstopFlash = 0.85;
-    this.shakeAmount = Math.min(1.0, this.shakeAmount + 0.42);
-    this.renderer.spawnBurstParticles(boss.x, boss.y, '#ffd166', 24);
-    this.audio.playSfx('sfx_boss_hit', 1.0, 0.98);
-    this.haptic(35);
-    this.spawnCallout(boss.x, boss.y + 0.1, `${label} -${dmg}`, '#ffd166', 1.15);
+    this.bossDamageIcd = 0.75;
+    this.score += Math.round(dmg * 3.4 * this.stats.shredScoreMultiplier);
+    this.addResonance(0.26);
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.06);
+    this.hitstopFlash = Math.max(this.hitstopFlash, 0.9);
+    this.cameraPunch = Math.max(this.cameraPunch, 0.62);
+    this.tiltRecoil.x = clamp(this.tiltRecoil.x + boss.x * 0.32, -0.4, 0.4);
+    this.tiltRecoil.y = clamp(this.tiltRecoil.y + boss.y * 0.32, -0.4, 0.4);
+    this.fluid.applyWaveRipple(boss.x, boss.y, 0.28, -1.85);
+    this.shakeAmount = Math.min(1.0, this.shakeAmount + 0.48);
+    this.renderer.spawnBurstParticles(boss.x, boss.y, '#ffd166', 26);
+    this.playSfxSpatial('sfx_boss_hit', 1.0, 0.98, boss.x);
+    this.haptic(18);
+    this.spawnCallout(boss.x, boss.y + 0.1, `${label} -${dmg}`, '#ffd166', 1.12);
     this.hudDirty = true;
   }
 
-  // ---------- NEWTON BLACK HOLES, TAYLOR-CULICK SHRED RIMS & RIM DANGER ----------
+  // ---------- NEWTON BLACK HOLES, TAYLOR-CULICK RIM SUCTION & SHRED CORONA ----------
 
   private updateHolesAndRims(dt: number): void {
     let maxDanger = 0;
     const boundaryRadius = this.getEffectiveBoundaryRadius();
 
     for (let i = this.holes.length - 1; i >= 0; i--) {
+      if (this.holes.length === 0) break;
       const h = this.holes[i];
+      if (!h) continue;
       h.age += dt;
 
       if (h.state === 'metastable') {
         h.metaTimer -= dt;
-        // Subtle crackling growth during metastable flash
-        h.radius = 0.055 + (1 - clamp(h.metaTimer / Math.max(0.1, h.metaDuration), 0, 1)) * 0.025;
+        h.radius = 0.056 + (1 - clamp(h.metaTimer / Math.max(0.1, h.metaDuration), 0, 1)) * 0.028;
         this.fluid.applyHoleVoid(h.x, h.y, h.radius, false);
+
+        // Subtle magnetic capillary pre-suction right before Snap-Pop so luring feels razor-satisfying!
+        if (h.metaTimer < 0.48) {
+          const prePullR = h.radius + 0.22;
+          for (const e of this.enemies) {
+            const dx = h.x - e.x;
+            const dy = h.y - e.y;
+            const d = Math.hypot(dx, dy);
+            if (d > 0.02 && d < prePullR) {
+              const t = 1 - d / prePullR;
+              e.vx += (dx / d) * (1.85 * t) * dt;
+              e.vy += (dy / d) * (1.85 * t) * dt;
+            }
+          }
+        }
 
         if (h.metaTimer <= 0) {
           h.state = 'ruptured';
-          h.radius = 0.095;
-          this.shakeAmount = Math.min(1.0, this.shakeAmount + 0.25);
-          this.renderer.spawnBurstParticles(h.x, h.y, '#ffffff', 16);
-          this.audio.playSfx('sfx_rupture_pop', 1.0, 0.95);
-          this.haptic(20);
-          this.spawnCallout(h.x, h.y, 'SNAP-POP!', '#ffffff', 1.05);
+          h.radius = 0.098;
+          this.shakeAmount = Math.min(1.0, this.shakeAmount + 0.28);
+          this.cameraPunch = Math.max(this.cameraPunch, 0.28);
+          this.renderer.spawnBurstParticles(h.x, h.y, '#ffffff', 18);
+          this.spawnPulse(h.x, h.y, 0.22, '#e8f6ff', 0.72);
+          this.playSfxSpatial('sfx_rupture_pop', 1.0, 0.96, h.x);
+          this.haptic(8);
+          // Throttle duplicate SNAP-POP! callouts & keep boss combat clean
+          if (this.simTime - this.lastSnapPopCalloutTime >= 0.65 && (!this.boss || this.callouts.length < 2)) {
+            this.lastSnapPopCalloutTime = this.simTime;
+            this.spawnCallout(h.x, h.y, 'SNAP-POP!', '#ffffff', 1.02);
+          }
         }
       } else {
         // Expanding white-hot Taylor-Culick rim!
         let envScale = 1.0;
         if (this.isNearFeatureKind(h.x, h.y, 'frost_vent', 1.15)) envScale *= 0.56;
         if (!this.stats.thermalShield && this.isNearFeatureKind(h.x, h.y, 'molten_vent', 1.15)) envScale *= 1.38;
+        // Gently slow hole expansion during Onboarding Beat 2 so new players clearly see & slash across it!
+        if (this.onboarding.active && this.onboarding.step === 2) {
+          envScale *= 0.24;
+        }
 
-        h.radius += 0.2 * this.stats.tearExpandScale * envScale * dt;
+        h.radius += 0.145 * this.stats.tearExpandScale * envScale * dt;
         this.fluid.applyHoleVoid(h.x, h.y, h.radius, true);
 
-        // Shred enemies caught on the expanding rim corona!
-        const shredRadius = h.radius + 0.085 + this.stats.rimShredRadiusBonus * 0.14;
+        // Enemy Rim-Suction Pull + Capillary Tension Jitter before violent 3D shard shatter!
+        const shredRadius = h.radius + 0.088 + this.stats.rimShredRadiusBonus * 0.14;
+        const suctionRadius = shredRadius + 0.17;
         for (let ei = this.enemies.length - 1; ei >= 0; ei--) {
+          if (this.enemies.length === 0) break;
           const e = this.enemies[ei];
-          const d = Math.hypot(e.x - h.x, e.y - h.y);
+          if (!e) continue;
+          const dx = h.x - e.x;
+          const dy = h.y - e.y;
+          const d = Math.hypot(dx, dy);
+
           if (d <= shredRadius + e.radius) {
             if (e.armorShield > 0) {
               e.armorShield = 0;
               e.stunTimer = 0.7;
-              e.vx += ((e.x - h.x) / (d + 0.01)) * 1.4;
-              e.vy += ((e.y - h.y) / (d + 0.01)) * 1.4;
-              this.spawnCallout(e.x, e.y, 'ARMOR SHATTERED!', '#63e8ff', 0.95);
-              this.renderer.spawnBurstParticles(e.x, e.y, '#63e8ff', 14);
+              e.vx += (-dx / (d + 0.01)) * 1.45;
+              e.vy += (-dy / (d + 0.01)) * 1.45;
+              this.spawnCallout(e.x, e.y, 'ARMOR BROKEN!', '#63e8ff', 0.98);
+              this.renderer.spawnBurstParticles(e.x, e.y, '#63e8ff', 16);
+              this.playSfxSpatial('sfx_rupture_pop', 1.32, 0.75, e.x);
             } else {
               h.kills += 1;
               this.shredEnemy(e, '#ffffff');
+              if (this.holes[i] !== h) break;
             }
+          } else if (d <= suctionRadius + e.radius) {
+            // Visible rim-suction tug + high-frequency capillary tension jitter right before shatter!
+            const pullT = clamp(1 - (d - (shredRadius + e.radius)) / 0.17, 0, 1);
+            const invD = 1 / Math.max(0.01, d);
+            const pullAccel = (2.8 + pullT * 4.8) * dt;
+            e.vx += dx * invD * pullAccel;
+            e.vy += dy * invD * pullAccel;
+            const jitter = Math.sin(this.simTime * 54 + e.id * 7.3) * 0.011 * pullT;
+            e.x += -dy * invD * jitter;
+            e.y += dx * invD * jitter;
           }
         }
 
@@ -2093,22 +3688,22 @@ export class GameController implements IGameController {
               this.boss.domeRadius = 0.14;
             }
             this.damageBoss(dmg, 'RIM SHATTER');
-            // Bounce / seal hole after slamming Boss core so it feels like a clean impact!
             this.fluid.applyHealPatch(h.x, h.y, h.radius + 0.16, 180);
             this.holes.splice(i, 1);
             continue;
           }
-          // Sever Broodmother silk nodes
           for (const node of this.boss.silkNodes) {
             if (node.active && Math.hypot(node.x - h.x, node.y - h.y) <= shredRadius + 0.06) {
               node.active = false;
-              this.damageBoss(90, 'VEIN SEVERED');
+              this.renderer.spawnBurstParticles(node.x, node.y, '#ff5d8f', 20);
+              this.playSfxSpatial('sfx_stitch_weld', 1.32, 0.9, node.x);
+              this.damageBoss(95, 'VEIN SEVERED');
             }
           }
         }
       }
 
-      // Compute proximity to outer copper rim
+      // Compute proximity to outer rim
       const outerReach = Math.hypot(h.x, h.y) + h.radius;
       const edgeDist = boundaryRadius - outerReach;
       h.dangerRatio = clamp(1 - edgeDist / 0.28, 0, 1);
@@ -2116,33 +3711,78 @@ export class GameController implements IGameController {
 
       if (edgeDist <= 0) {
         if (this.onboarding.active) {
-          // Never kill a brand-new player during the 4-beat First Touch tutorial — bounce inward gently
-          h.x *= 0.65;
-          h.y *= 0.65;
-          h.radius = Math.min(h.radius, 0.2);
-          this.spawnCallout(h.x, h.y, 'SWIPE TO STITCH!', '#ffd166', 1.0);
+          h.x *= 0.55;
+          h.y *= 0.55;
+          h.radius = Math.min(h.radius, 0.18);
+          this.spawnCallout(h.x, h.y, 'SLASH TO SEAL!', '#ffd166', 1.02);
         } else if (this.stats.rimGraceShield && !this.rimGraceUsed) {
-          // REAGENT: Meniscus Safeguard bounces 1 fatal rim touch inward!
           this.rimGraceUsed = true;
+          this.rimBreachCooldown = 0.95;
           h.x *= 0.55;
           h.y *= 0.55;
           h.radius = 0.12;
           this.fluid.applyPearlWave(h.x, h.y, 0.52, 1.25);
           this.spawnPulse(h.x, h.y, 0.6, '#ffd782', 1.2);
-          this.audio.playSfx('sfx_stitch_weld', 0.85, 1.0);
+          this.playStitchAudio(true, 0.2, h.x);
           this.shakeAmount = 0.9;
-          this.spawnCallout(h.x, h.y, 'MENISCUS SAFEGUARD!', '#ffd782', 1.35);
+          this.cameraPunch = 0.72;
+          this.spawnCallout(h.x, h.y, 'RIM SAFEGUARD!', '#ffd782', 1.12);
           this.hudDirty = true;
+        } else if (this.rimBreachCooldown > 0) {
+          // Brief grace window after a shield rebound so simultaneous holes never double-drain
+          this.fluid.applyHealPatch(h.x, h.y, h.radius + 0.18, 175);
+          this.holes.splice(i, 1);
+          continue;
+        } else if (this.rimShields > 1) {
+          // 3 Meniscus Integrity Shields: first 2 rim touches trigger dramatic slow-mo rebound saves!
+          this.rimShields -= 1;
+          this.rimIntegrity = this.rimShields / this.maxRimShields;
+          this.zeroPopBonus = false;
+          this.rimBreachCooldown = 0.95;
+
+          // Dissolve the breaching tear & pulse a protective radial Marangoni heal wave across the ring
+          this.fluid.applyHealPatch(h.x, h.y, h.radius + 0.24, 210);
+          this.fluid.applyPearlWave(0, 0, 0.85, 0.9);
+          this.holes.splice(i, 1);
+          for (const other of this.holes) {
+            other.x *= 0.65;
+            other.y *= 0.65;
+            other.radius = Math.min(other.radius, 0.14);
+          }
+
+          this.hitstopTimer = 0.105;
+          this.hitstopFlash = 1.0;
+          this.cameraPunch = 0.92;
+          this.shakeAmount = 0.88;
+          this.spawnPulse(0, 0, 0.92, '#ff7b89', 1.25);
+          this.spawnPulse(0, 0, 0.58, '#ffd166', 0.95);
+          this.renderer.spawnBurstParticles(h.x * 0.85, h.y * 0.85, '#ff8fab', 30);
+          this.playSfxSpatial('sfx_rim_shatter', 1.22, 0.88, h.x);
+          this.playStitchAudio(true, 0.25, 0);
+          this.playSubThumpAudio(0.95, 78);
+          this.haptic(24);
+          this.callouts = [];
+          this.spawnCallout(
+            0,
+            0.14,
+            this.rimShields === 1 ? 'LAST SHIELD!' : `SHIELD (${this.rimShields} LEFT)`,
+            this.rimShields === 1 ? '#ff6b8b' : '#ffd166',
+            1.15
+          );
+          this.hudDirty = true;
+          continue;
         } else {
-          this.triggerDefeat('COPPER RIM RUPTURED');
+          this.rimShields = 0;
+          this.rimIntegrity = 0;
+          this.triggerDefeat('RIM RUPTURED');
           return;
         }
       }
     }
 
     this.rimDanger = maxDanger;
-    if (this.rimDanger > 0.58) {
-      this.audio.playSfx('sfx_rim_warning', 0.95 + this.rimDanger * 0.25, 0.75);
+    if (this.rimDanger > 0.56) {
+      this.playSfxSpatial('sfx_rim_warning', 0.95 + this.rimDanger * 0.28, 0.78, 0);
     }
   }
 
@@ -2160,8 +3800,40 @@ export class GameController implements IGameController {
 
   private updateStitches(dt: number): void {
     for (let i = this.stitches.length - 1; i >= 0; i--) {
-      this.stitches[i].life -= dt;
-      if (this.stitches[i].life <= 0) this.stitches.splice(i, 1);
+      const st = this.stitches[i];
+      st.life -= dt;
+      if (st.life <= 0) {
+        this.stitchMeta.delete(st.id);
+        this.stitches.splice(i, 1);
+        continue;
+      }
+
+      // Elastic damped-spring overshoot recoil on welded filaments (and sweep animation on Beat 2 guide!)
+      const meta = this.stitchMeta.get(st.id);
+      if (meta) {
+        const age = st.maxLife - st.life;
+        if (meta.isGuide) {
+          // Animated sweeping slash-line across the active hole
+          const sweep = clamp(age / (st.maxLife * 0.55), 0, 1);
+          const ca = Math.cos(meta.angle);
+          const sa = Math.sin(meta.angle);
+          st.x1 = meta.cx - ca * meta.baseSpan;
+          st.y1 = meta.cy - sa * meta.baseSpan;
+          st.x2 = meta.cx + ca * meta.baseSpan * (sweep * 2 - 1);
+          st.y2 = meta.cy + sa * meta.baseSpan * (sweep * 2 - 1);
+        } else {
+          // Elastic copper filament snaps inward with spring overshoot & harmonic twang!
+          const ratio = clamp(st.life / Math.max(0.05, st.maxLife), 0, 1);
+          const elastic = 1.0 + Math.exp(-age * 10.5) * Math.cos(age * 30.0) * 0.34 - (1 - ratio) * 0.26;
+          const curSpan = Math.max(0.08, meta.baseSpan * elastic);
+          const ca = Math.cos(meta.angle);
+          const sa = Math.sin(meta.angle);
+          st.x1 = meta.cx - ca * curSpan;
+          st.y1 = meta.cy - sa * curSpan;
+          st.x2 = meta.cx + ca * curSpan;
+          st.y2 = meta.cy + sa * curSpan;
+        }
+      }
     }
   }
 
@@ -2197,52 +3869,120 @@ export class GameController implements IGameController {
   }
 
   private spawnCallout(x: number, y: number, text: string, color: string, scale = 1.0): void {
-    if (this.callouts.length > 14) this.callouts.shift();
+    const isHeroBanner =
+      text.includes('OVERDRIVE') ||
+      text.includes('PRISM ZONE') ||
+      text.includes('BRINK WELD') ||
+      text.includes('COUNTER-SLICE') ||
+      text.includes('SYNERGY') ||
+      text.includes('SOLAR OVERLOAD') ||
+      text.includes('SUTURE HARMONY') ||
+      text.includes('GRAVITY WELL') ||
+      text.includes('AEGIS ALCHEMY') ||
+      text.includes('32×') ||
+      text.includes('PHASE') ||
+      text.includes('CRESCENDO') ||
+      text.includes('CLUTCH WELD') ||
+      text.includes('DOUBLE SUTURE') ||
+      text.includes('SOLAR SCORCH') ||
+      text.includes('THUNDER CHAIN') ||
+      text.includes('16×');
+
+    // Hero banners clear noisy minor callouts; ascending chain callouts replace the immediately preceding chain label!
+    if (isHeroBanner) {
+      this.callouts = this.callouts.filter((c) => c.text.includes('OVERDRIVE') || c.text.includes('PHASE'));
+    } else if (/^(2×|4×|8×|16×)/.test(text)) {
+      this.callouts = this.callouts.filter((c) => !/^(2×|4×|8×|SHRED)/.test(c.text));
+    }
+
+    // Keep max 3 crisp non-overlapping callouts on screen at once
+    while (this.callouts.length >= 3) this.callouts.shift();
+
+    const cx = clamp(x, -0.52, 0.52);
+    let cy = clamp(y, -0.58, 0.58);
+
+    // Wide vertical Y-slot de-overlap so simultaneous callouts NEVER touch even by 1px!
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const collides = this.callouts.some(
+        (existing) => Math.abs(existing.x - cx) < 0.68 && Math.abs(existing.y - cy) < 0.25
+      );
+      if (!collides) break;
+      cy = cy < 0.36 ? cy + 0.26 : cy - 0.26;
+    }
+
     this.callouts.push({
       id: this.nextEntityId++,
-      x: clamp(x, -0.78, 0.78),
-      y: clamp(y, -0.78, 0.78),
+      x: cx,
+      y: clamp(cy, -0.62, 0.62),
       text,
       color,
-      scale,
-      life: 1.05,
-      maxLife: 1.05,
+      scale: clamp(scale, 0.85, 1.15),
+      life: isHeroBanner ? 1.15 : 0.92,
+      maxLife: isHeroBanner ? 1.15 : 0.92,
     });
   }
 
   private advanceOnboarding(nextStep: 1 | 2 | 3 | 4): void {
+    this.onboardingPulseTimer = 0.05;
     if (nextStep === 1) {
       this.onboarding = {
         active: true,
         step: 1,
-        stepProgress: 0,
-        promptTitle: '2/4 • LURE & POP',
-        promptHint: 'Carve a dark pocket near a spider — its white-hot Snap-Pop shreds anything on the rim!',
+        stepProgress: 0.1,
+        promptTitle: '2/4  LET IT POP TO SHRED',
+        promptHint: 'Watch the expanding rim shatter the spider.',
       };
-      this.spawnEnemyAt('capillary_spider', 0.16, 0.14);
-      this.trySpawnMetastableHole(-0.08, 0.04, 0.055);
+      const h = this.holes[0] ?? this.trySpawnMetastableHole(-0.04, 0.02, 0.062, 0.85);
+      if (h) {
+        h.metaTimer = Math.min(h.metaTimer, 0.85);
+        const sx = clamp(h.x + 0.15, -0.55, 0.55);
+        const sy = clamp(h.y + 0.05, -0.55, 0.55);
+        this.spawnEnemyAt('capillary_spider', sx, sy);
+      }
+      this.playOnboardingAudio(0);
     } else if (nextStep === 2) {
       this.onboarding = {
         active: true,
         step: 2,
         stepProgress: 0,
-        promptTitle: '3/4 • SLASH TO STITCH',
-        promptHint: 'Swipe swiftly right across an open black tear to weld it shut in copper.',
+        promptTitle: '3/4  SLASH ACROSS THE HOLE',
+        promptHint: 'Swipe straight through the black tear to weld it shut.',
       };
+      // Ensure a clear centered ruptured hole ready to be slashed shut
       if (this.holes.length === 0) {
-        const h = this.trySpawnMetastableHole(0.0, -0.05, 0.075);
-        if (h) h.metaTimer = 0.35;
+        const h = this.trySpawnMetastableHole(0.0, -0.02, 0.12, 0.08);
+        if (h) {
+          h.state = 'ruptured';
+          h.radius = 0.14;
+        }
+      } else {
+        const h = this.holes[0];
+        h.state = 'ruptured';
+        h.radius = clamp(h.radius, 0.13, 0.22);
+        h.x = clamp(h.x, -0.35, 0.35);
+        h.y = clamp(h.y, -0.35, 0.35);
       }
+      this.playOnboardingAudio(1);
     } else if (nextStep === 3) {
+      this.clearGuideStitches();
+      // Gently clear any secondary holes so Beat 3 focuses cleanly on TAP FOR SHOCKWAVE
+      for (const h of this.holes) {
+        this.fluid.applyHealPatch(h.x, h.y, h.radius + 0.14, 160);
+      }
+      this.holes = [];
       this.onboarding = {
         active: true,
         step: 3,
         stepProgress: 0,
-        promptTitle: '4/4 • TAP FOR PEARL',
-        promptHint: 'Short-tap anywhere to burst a rainbow Marangoni Pearl and heal thin film.',
+        promptTitle: '4/4  TAP FOR SHOCKWAVE',
+        promptHint: 'Tap anywhere to blast enemies back and heal the film.',
       };
-      this.pearls = Math.max(1, this.pearls);
+      this.pearls = this.stats.maxPearls;
+      this.spawnEnemyAt('capillary_spider', -0.24, 0.12);
+      this.spawnEnemyAt('capillary_spider', 0.24, -0.10);
+      this.playOnboardingAudio(2);
     } else {
+      this.clearGuideStitches();
       this.onboarding = {
         active: false,
         step: 4,
@@ -2253,9 +3993,11 @@ export class GameController implements IGameController {
       this.save = { ...this.save, onboardingCompleted: true };
       persistSaveData(this.save);
       this.score += 500;
-      this.spawnCallout(0, 0.12, 'AWAKENING COMPLETE +500', '#ffd166', 1.25);
+      this.spawnTimer = 1.6;
+      this.spawnPredatorPack();
+      this.spawnCallout(0, 0.14, 'READY · +500', '#ffd166', 1.1);
+      this.playOnboardingAudio(3);
     }
-    this.audio.playSfx('sfx_ui_blade', 1.25, 0.85);
     this.notifyUI();
   }
 
@@ -2270,20 +4012,66 @@ export class GameController implements IGameController {
   // ---------- VICTORY & DEFEAT CEREMONIES ----------
 
   private triggerVictory(): void {
+    // SEAMLESS ENDLESS WAVE FLOW: WAVE N CLEAR -> instant 3-specimen Reagent pick -> WAVE N+1 (zero dead-end modal!)
+    if (this.mode === 'endless') {
+      this.audio.setDragHum(false, 0, 350);
+      this.audio.setTension(0);
+      this.setComboAudioIntensity(0, false);
+      this.playOverdriveAudio();
+      this.renderer.spawnBurstParticles(0, 0, '#ffd86b', 42);
+      this.haptic(24);
+      this.earnedEssences = this.chamber.essenceReward;
+      this.save = {
+        ...this.save,
+        essences: this.save.essences + this.earnedEssences,
+        endlessBestScore: Math.max(this.save.endlessBestScore, Math.round(this.score)),
+        endlessBestWave: Math.max(this.save.endlessBestWave, this.endlessWave),
+      };
+      persistSaveData(this.save);
+      this.openReagentDraft();
+      return;
+    }
+
     this.audio.setDragHum(false, 0, 350);
     this.audio.setTension(0);
+    this.setComboAudioIntensity(0, false);
     this.audio.playMusic('bgm_victory');
     this.audio.playVo('vo_victory');
     this.renderer.spawnBurstParticles(0, 0, '#ffd166', 45);
-    this.haptic(40);
+    this.haptic(24);
 
-    const stars = computeChamberStars(
+    // Boss Vanquished Mastery Bonus so clean Boss defeats reward 2-3 Stars!
+    if (this.boss && this.boss.hp <= 0) {
+      const clearBonus =
+        Math.round(this.chamber.parScore * 0.35) +
+        this.rimShields * 600 +
+        this.clutchWeldsTotal * 500;
+      this.score += clearBonus;
+    }
+
+    let stars = computeChamberStars(
       Math.round(this.score),
       this.bestChainInRun,
       this.zeroPopBonus,
       this.chamber.parScore,
       this.chamber.parChain
     );
+    // Clean Boss clear with strong score & shields intact earns at least 2 Stars (3 Stars on par + mastery)
+    if (this.boss && this.boss.hp <= 0) {
+      if (stars < 2 && this.score >= this.chamber.parScore * 0.72) stars = 2;
+      if (this.score >= this.chamber.parScore && (this.zeroPopBonus || this.bestChainInRun >= 2 || this.clutchWeldsTotal >= 1)) {
+        stars = 3;
+      }
+    } else {
+      // Require real aggressive mastery (Shreds + Chains/Clutch Welds) for 3 Stars on survival chambers!
+      const minShredsFor3 = Math.max(4, this.chamber.parChain * 2);
+      if (stars === 3 && (this.shredsTotal < minShredsFor3 || (this.bestChainInRun < 2 && this.clutchWeldsTotal < 2))) {
+        stars = 2;
+      }
+      if (stars >= 2 && this.shredsTotal < 2) {
+        stars = 1;
+      }
+    }
     this.earnedStars = stars;
     this.earnedEssences = this.chamber.essenceReward + stars * 40 + (this.zeroPopBonus ? 50 : 0);
 
@@ -2306,12 +4094,13 @@ export class GameController implements IGameController {
         CHAMBERS.length,
         Math.max(nextSave.highestUnlockedIndex, this.chamber.index + 1)
       );
-    } else if (this.mode === 'endless') {
-      nextSave.endlessBestScore = Math.max(nextSave.endlessBestScore, Math.round(this.score));
-      nextSave.endlessBestWave = Math.max(nextSave.endlessBestWave, this.endlessWave);
     } else if (this.mode === 'daily') {
-      const prevDaily = nextSave.dailyRecords[this.activeDailyKey] ?? 0;
-      nextSave.dailyRecords[this.activeDailyKey] = Math.max(prevDaily, Math.round(this.score));
+      const res = recordDailyScore(nextSave, this.activeDailyKey, this.score);
+      this.dailyNewBest = res.isNewBest;
+      this.save = res.save;
+      this.phase = 'victory';
+      this.notifyUI();
+      return;
     }
 
     this.save = nextSave;
@@ -2323,12 +4112,14 @@ export class GameController implements IGameController {
   private triggerDefeat(reason: string): void {
     this.audio.setDragHum(false, 0, 350);
     this.audio.setTension(0);
+    this.setComboAudioIntensity(0, false);
     this.audio.playSfx('sfx_rim_shatter', 1.0, 1.0);
     this.renderer.spawnBurstParticles(0, 0, '#ff5d8f', 42);
     this.shakeAmount = 1.0;
+    this.cameraPunch = 0.85;
     this.rimIntegrity = 0;
     this.zeroPopBonus = false;
-    this.haptic(60);
+    this.haptic(24);
     this.spawnCallout(0, 0.08, reason, '#ff6b8b', 1.3);
 
     if (this.mode === 'endless') {
@@ -2338,17 +4129,21 @@ export class GameController implements IGameController {
         endlessBestWave: Math.max(this.save.endlessBestWave, this.endlessWave),
       };
       persistSaveData(this.save);
+    } else if (this.mode === 'daily') {
+      const res = recordDailyScore(this.save, this.activeDailyKey, this.score);
+      this.dailyNewBest = res.isNewBest;
+      this.save = res.save;
     }
 
     this.phase = 'defeat';
     this.notifyUI();
   }
 
-  private haptic(ms: number): void {
+  private haptic(pattern: number | number[]): void {
     if (!this.save.hapticsEnabled) return;
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        navigator.vibrate(ms);
+        navigator.vibrate(pattern);
       }
     } catch {
       // Ignore unsupported vibration APIs
@@ -2362,6 +4157,7 @@ export class GameController implements IGameController {
     win.__NEWTON_BLACK__ = {
       getHud: () => this.getHud(),
       getSave: () => this.getSave(),
+      resetOnboarding: () => this.resetOnboarding(),
       startChamber: (id: ChamberId) => this.startCampaignChamber(id),
       openPhase: (target: GamePhase) => {
         if (target === 'title') this.returnToTitle();

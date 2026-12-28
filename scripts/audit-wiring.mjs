@@ -15,7 +15,12 @@ function walk(dir, out = []) {
 }
 
 const srcFiles = walk(SRC_DIR).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'));
-const allSrcText = srcFiles.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+function stripComments(code) {
+  return code
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+}
+const allSrcText = srcFiles.map((f) => stripComments(fs.readFileSync(f, 'utf8'))).join('\n');
 
 const failures = [];
 
@@ -23,12 +28,66 @@ const failures = [];
 const bannedPatterns = [
   /getContext\s*\(\s*['"]2d['"]/g,
   /CanvasRenderingContext2D/g,
-  /BoxGeometry/g,
-  /SphereGeometry/g,
+  /\bBoxGeometry\b/g,
+  /\bSphereGeometry\b/g,
 ];
 for (const pat of bannedPatterns) {
   if (pat.test(allSrcText)) {
     failures.push(`BANNED_API_FOUND: ${pat}`);
+  }
+}
+
+// 1b. Anti-AI-Slop Static Enforcement
+const uiAndHtmlFiles = [
+  ...walk(path.join(SRC_DIR, 'ui')),
+  ...walk(path.join(SRC_DIR, 'styles')),
+  path.join(ROOT, 'index.html'),
+].filter((f) => fs.existsSync(f));
+
+for (const f of uiAndHtmlFiles) {
+  const txt = fs.readFileSync(f, 'utf8');
+  const rel = path.relative(ROOT, f);
+  if (/[✦✧✨]/.test(txt)) {
+    failures.push(`ANTI_SLOP_SPARKLE_GLYPH_FOUND: ${rel}`);
+  }
+  for (const cliché of [
+    'THIN-FILM ALCHEMY',
+    'INFUSE ONE OPTICAL LAW',
+    'HARMONY PRESERVED',
+    'MEMBRANE SUSPENDED',
+    'BEGIN AWAKENING',
+  ]) {
+    if (txt.toUpperCase().includes(cliché)) {
+      failures.push(`ANTI_SLOP_CLICHE_COPY: "${cliché}" in ${rel}`);
+    }
+  }
+}
+
+// 1c. Verify AAA Rebuild Architecture Modules & Zero Snow Dust Motes
+for (const reqModule of [
+  'src/graphics/gpuFluid.ts',
+  'src/graphics/shatterPhysics.ts',
+  'src/graphics/worldEnvironments.ts',
+  'src/graphics/shaders/worldAtmosphereShader.ts',
+]) {
+  if (!fs.existsSync(path.join(ROOT, reqModule))) {
+    failures.push(`MISSING_AAA_MODULE: ${reqModule}`);
+  }
+}
+const rendererPath = path.join(SRC_DIR, 'graphics', 'NewtonRenderer.ts');
+if (fs.existsSync(rendererPath)) {
+  const rendererTxt = stripComments(fs.readFileSync(rendererPath, 'utf8'));
+  if (/PointsMaterial\b|dustPoints\b|createDustMotes\b/.test(rendererTxt)) {
+    failures.push('ANTI_SLOP_SNOW_DOTS: PointsMaterial / snow dust motes still present in NewtonRenderer.ts');
+  }
+  if (!rendererTxt.includes('GpuOpticalFluid') && !rendererTxt.includes('gpuFluid')) {
+    failures.push('UNWIRED_GPU_FLUID: gpuFluid not imported/used in NewtonRenderer.ts');
+  }
+  if (!rendererTxt.includes('ShatterDebrisSystem') && !rendererTxt.includes('shatterPhysics')) {
+    failures.push('UNWIRED_SHATTER_PHYSICS: shatterPhysics not imported/used in NewtonRenderer.ts');
+  }
+  if (!rendererTxt.includes('WorldEnvironmentSystem') && !rendererTxt.includes('worldEnvironments')) {
+    failures.push('UNWIRED_WORLD_ENVIRONMENTS: WorldEnvironmentSystem not imported/used in NewtonRenderer.ts');
   }
 }
 
@@ -149,7 +208,16 @@ for (const pattern of ['silk_drain', 'prism_sweep', 'pressure_dome', 'mirror_wak
 // 5. Verify zero leaked API keys in repo
 const secretRegex = /AQ\.Ab8RN6|AIzaSy[A-Za-z0-9_-]{20,}/g;
 for (const f of walk(ROOT)) {
-  if (f.includes('node_modules') || f.includes('.git') || f.endsWith('.glb') || f.endsWith('.mp3') || f.endsWith('.png') || f.endsWith('.jpg')) continue;
+  if (
+    f.includes('node_modules') ||
+    f.includes('.git') ||
+    f.endsWith('.glb') ||
+    f.endsWith('.mp3') ||
+    f.endsWith('.png') ||
+    f.endsWith('.jpg')
+  ) {
+    continue;
+  }
   const txt = fs.readFileSync(f, 'utf8');
   if (secretRegex.test(txt)) {
     failures.push(`SECRET_LEAK: ${f}`);
@@ -157,11 +225,11 @@ for (const f of walk(ROOT)) {
 }
 
 if (failures.length > 0) {
-  console.error('GATE 4 WIRING AUDIT FAILED:');
+  console.error('GATE 4 WIRING + ANTI-SLOP AUDIT FAILED:');
   for (const f of failures) console.error('  -', f);
   process.exit(1);
 }
 
 console.log(
-  `GATE 4 WIRING AUDIT PASS: ${expectedAssets.length} assets verified, ${requiredStats.length}/24 reagent stats live, 5/5 boss patterns wired, 0 banned APIs, 0 secret leaks.`
+  `GATE 4 WIRING + ANTI-SLOP AUDIT PASS: ${expectedAssets.length} assets verified, ${requiredStats.length}/24 reagent stats live, 5/5 boss patterns wired, GPU fluid & shatter physics wired, 0 snow dots, 0 AI-slop sparkles/copy, 0 banned APIs, 0 secret leaks.`
 );

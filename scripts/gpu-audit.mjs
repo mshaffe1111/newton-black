@@ -1,82 +1,420 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { chromium } from 'playwright-core';
+
+// Pure-Node PNG decoder (8-bit RGB/RGBA, filters 0-4) for Anti-Black-Void & Act-Diversity Pixel Gate
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+function sampleOuterWorldColor(pngPath) {
+  const buf = fs.readFileSync(pngPath);
+  if (buf.readUInt32BE(0) !== 0x89504e47) {
+    throw new Error(`Not a valid PNG: ${pngPath}`);
+  }
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 8;
+  let colorType = 6;
+  const idatChunks = [];
+  while (offset < buf.length) {
+    const len = buf.readUInt32BE(offset);
+    const type = buf.toString('ascii', offset + 4, offset + 8);
+    const data = buf.subarray(offset + 8, offset + 8 + len);
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8];
+      colorType = data[9];
+    } else if (type === 'IDAT') {
+      idatChunks.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset += 12 + len;
+  }
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 4;
+  if (bitDepth !== 8 || (colorType !== 6 && colorType !== 2)) {
+    return { meanLuma: 0, r: 0, g: 0, b: 0, unsupported: true };
+  }
+  const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+  const stride = width * bpp;
+  const prevRow = new Uint8Array(stride);
+  const currRow = new Uint8Array(stride);
+
+  const topY1 = Math.floor(height * 0.04);
+  const topY2 = Math.floor(height * 0.22);
+  const botY1 = Math.floor(height * 0.80);
+  const botY2 = Math.floor(height * 0.95);
+  const xStep = Math.max(1, Math.floor(width / 80));
+
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let sumLuma = 0;
+  let count = 0;
+
+  let pos = 0;
+  for (let y = 0; y < height; y++) {
+    const filter = raw[pos++];
+    for (let x = 0; x < stride; x++) {
+      const byte = raw[pos++];
+      const a = x >= bpp ? currRow[x - bpp] : 0;
+      const b = prevRow[x];
+      const c = x >= bpp ? prevRow[x - bpp] : 0;
+      let val = byte;
+      if (filter === 1) val = (byte + a) & 0xff;
+      else if (filter === 2) val = (byte + b) & 0xff;
+      else if (filter === 3) val = (byte + ((a + b) >> 1)) & 0xff;
+      else if (filter === 4) val = (byte + paethPredictor(a, b, c)) & 0xff;
+      currRow[x] = val;
+    }
+    if ((y >= topY1 && y <= topY2) || (y >= botY1 && y <= botY2)) {
+      for (let px = 0; px < width; px += xStep) {
+        const idx = px * bpp;
+        const r = currRow[idx];
+        const g = currRow[idx + 1];
+        const b = currRow[idx + 2];
+        sumR += r;
+        sumG += g;
+        sumB += b;
+        sumLuma += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        count++;
+      }
+    }
+    prevRow.set(currRow);
+  }
+
+  return {
+    meanLuma: Number((sumLuma / Math.max(1, count)).toFixed(1)),
+    r: Math.round(sumR / Math.max(1, count)),
+    g: Math.round(sumG / Math.max(1, count)),
+    b: Math.round(sumB / Math.max(1, count)),
+  };
+}
 
 const URL = process.env.AUDIT_URL || 'http://127.0.0.1:5173/';
 const OUT_DIR =
   process.env.AUDIT_OUT ||
-  'C:\\Users\\mshaf\\.gemini\\antigravity\\brain\\9a98bcf7-4df7-4620-bcf8-5b0a178c797c\\scratch\\shots_gate3';
+  'C:\\Users\\mshaf\\.gemini\\antigravity\\brain\\843948a8-3fd6-4f98-b835-acd4b30ba4d7\\shots';
 const EDGE_PATH = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
-async function domAudit(page, label) {
-  return page.evaluate((lbl) => {
-    const clipped = [];
-    const tinyButtons = [];
-    const collapsed = [];
+const BANNED_AI_COPY = [
+  'THIN-FILM ALCHEMY',
+  'INFUSE ONE OPTICAL LAW',
+  'HARMONY PRESERVED',
+  'MEMBRANE SUSPENDED',
+  'BEGIN AWAKENING',
+];
 
-    const all = Array.from(document.querySelectorAll('#ui-layer *'));
-    for (const el of all) {
-      const style = window.getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) < 0.05) {
-        continue;
-      }
-      const rect = el.getBoundingClientRect();
-      if (rect.width === 0 && rect.height === 0) continue;
-
-      if (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') {
-        if (rect.height < 28) {
-          tinyButtons.push({ text: (el.textContent || '').trim().slice(0, 40), h: Math.round(rect.height) });
+async function measureRealFps(page, durationMs = 700) {
+  return page.evaluate((ms) => {
+    return new Promise((resolve) => {
+      let frames = 0;
+      const start = performance.now();
+      function step(now) {
+        frames++;
+        if (now - start >= ms) {
+          const elapsed = Math.max(1, now - start);
+          resolve(Math.round((frames * 1000) / elapsed));
+        } else {
+          requestAnimationFrame(step);
         }
       }
-
-      if (el.children.length === 0 && (el.textContent || '').trim().length > 0) {
-        if (el.scrollWidth > el.clientWidth + 3 && style.overflowX !== 'visible') {
-          clipped.push({
-            text: (el.textContent || '').trim().slice(0, 40),
-            sw: el.scrollWidth,
-            cw: el.clientWidth,
-          });
-        }
-        const fontSize = parseFloat(style.fontSize);
-        if (fontSize < 11.5) {
-          clipped.push({ text: `SMALL_FONT(${fontSize}px): ${(el.textContent || '').trim().slice(0, 30)}` });
-        }
-      }
-    }
-
-    const canvas = document.querySelector('#webgl-mount canvas');
-    const canvasRect = canvas ? canvas.getBoundingClientRect() : null;
-    if (!canvasRect || canvasRect.width < 200 || canvasRect.height < 200) {
-      collapsed.push('webgl-canvas-collapsed');
-    }
-
-    const perf = window.__NEWTON_BLACK__ ? window.__NEWTON_BLACK__.getPerformance() : null;
-    const hud = window.__NEWTON_BLACK__ ? window.__NEWTON_BLACK__.getHud() : null;
-
-    return {
-      label: lbl,
-      clippedCount: clipped.length,
-      clipped: clipped.slice(0, 8),
-      tinyButtons,
-      collapsed,
-      perf,
-      phase: hud?.phase,
-      score: hud?.score,
-    };
-  }, label);
+      requestAnimationFrame(step);
+    });
+  }, durationMs);
 }
 
-async function dragOnCanvas(page, x1, y1, x2, y2, steps = 14) {
+async function domAudit(page, label, opts = {}) {
+  const realFps = opts.measureFps ? await measureRealFps(page, 650) : null;
+
+  return page.evaluate(
+    ({ lbl, bannedCopy, checkTitleVerbs, checkDuplicateButtons, measuredFps }) => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const clipped = [];
+      const smallFonts = [];
+      const tinyKeyButtons = [];
+      const trapezoidButtons = [];
+      const outOfBounds = [];
+      const collapsed = [];
+      const bannedSparkles = [];
+      const bannedCopyFound = [];
+      const duplicateButtons = [];
+      const hudCollisions = [];
+
+      const uiRoot = document.querySelector('#ui-layer');
+      const visibleText = uiRoot ? (uiRoot.innerText || '') : '';
+
+      // 1. Check banned sparkle glyphs and robotic em-dashes in live rendered DOM
+      for (const glyph of ['✦', '✧', '✨', '—']) {
+        if (visibleText.includes(glyph)) {
+          bannedSparkles.push(glyph);
+        }
+      }
+
+      // 2. Check banned AI slop copy
+      const upperText = visibleText.toUpperCase();
+      for (const phrase of bannedCopy) {
+        if (upperText.includes(phrase)) {
+          bannedCopyFound.push(phrase);
+        }
+      }
+
+      // 3. Check Start Screen upfront 3-verb guide
+      let titleVerbsPresent = null;
+      if (checkTitleVerbs) {
+        titleVerbsPresent = {
+          drag: /\bDRAG\b/i.test(visibleText),
+          slash: /\bSLASH\b/i.test(visibleText),
+          tap: /\bTAP\b/i.test(visibleText),
+        };
+      }
+
+      const buttonLabelCounts = new Map();
+      const all = Array.from(document.querySelectorAll('#ui-layer *'));
+      for (const el of all) {
+        const style = window.getComputedStyle(el);
+        if (
+          style.display === 'none' ||
+          style.visibility === 'hidden' ||
+          parseFloat(style.opacity) < 0.05
+        ) {
+          continue;
+        }
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) continue;
+
+        const isButton = el.tagName === 'BUTTON' || el.getAttribute('role') === 'button';
+        if (isButton) {
+          const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+          const aria = el.getAttribute('aria-label') || '';
+          const btnName = txt || aria || el.className || 'button';
+
+          if (rect.height < 44) {
+            tinyKeyButtons.push({
+              text: btnName.slice(0, 40),
+              w: Math.round(rect.width),
+              h: Math.round(rect.height),
+            });
+          }
+
+          if (style.clipPath && style.clipPath.includes('polygon')) {
+            trapezoidButtons.push({
+              text: btnName.slice(0, 40),
+              clipPath: style.clipPath.slice(0, 60),
+            });
+          }
+
+          // Check if inside a vertical scroll container that itself fits inside viewport
+          let inVertScroller = false;
+          let p = el.parentElement;
+          while (p && p !== document.body) {
+            const ps = window.getComputedStyle(p);
+            if ((ps.overflowY === 'auto' || ps.overflowY === 'scroll') && p.scrollHeight > p.clientHeight + 4) {
+              inVertScroller = true;
+              break;
+            }
+            p = p.parentElement;
+          }
+
+          const horizOverflow = rect.left < -2 || rect.right > vw + 2;
+          const vertOverflow = !inVertScroller && (rect.top < -2 || rect.bottom > vh + 2);
+          if (horizOverflow || vertOverflow) {
+            outOfBounds.push({
+              text: btnName.slice(0, 40),
+              rect: {
+                l: Math.round(rect.left),
+                t: Math.round(rect.top),
+                r: Math.round(rect.right),
+                b: Math.round(rect.bottom),
+              },
+            });
+          }
+
+          if (checkDuplicateButtons && txt.length > 0) {
+            const key = txt.toUpperCase();
+            buttonLabelCounts.set(key, (buttonLabelCounts.get(key) || 0) + 1);
+          }
+        }
+
+        // Leaf text checks
+        if (el.children.length === 0 && (el.textContent || '').trim().length > 0) {
+          const txt = (el.textContent || '').trim();
+          if (el.scrollWidth > el.clientWidth + 3 && style.overflowX !== 'visible') {
+            clipped.push({
+              text: txt.slice(0, 45),
+              sw: el.scrollWidth,
+              cw: el.clientWidth,
+            });
+          }
+          const fontSize = parseFloat(style.fontSize);
+          if (fontSize < 12.5) {
+            smallFonts.push({
+              text: txt.slice(0, 40),
+              px: Math.round(fontSize * 10) / 10,
+            });
+          }
+        }
+      }
+
+      if (checkDuplicateButtons) {
+        for (const [k, count] of buttonLabelCounts.entries()) {
+          if (count > 1) duplicateButtons.push({ label: k, count });
+        }
+      }
+
+      // Check HUD element overlaps (specifically boss bar vs top HUD vs onboarding)
+      const hudCheckSelectors = [
+        '.hud-top-left',
+        '.hud-top-right',
+        '.hud-center',
+        '.boss-hud',
+        '.boss-bar-wrap',
+        '.onboarding-header',
+        '.onboarding-pill',
+        '.hud-boss',
+      ];
+      const hudBoxes = [];
+      for (const sel of hudCheckSelectors) {
+        for (const el of document.querySelectorAll(sel)) {
+          const st = window.getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) {
+            continue;
+          }
+          const r = el.getBoundingClientRect();
+          if (r.width > 4 && r.height > 4) {
+            hudBoxes.push({ sel, r });
+          }
+        }
+      }
+      for (let i = 0; i < hudBoxes.length; i++) {
+        for (let j = i + 1; j < hudBoxes.length; j++) {
+          const a = hudBoxes[i];
+          const b = hudBoxes[j];
+          const overlapX = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+          const overlapY = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+          if (overlapX > 4 && overlapY > 4) {
+            hudCollisions.push({ a: a.sel, b: b.sel, overlapX: Math.round(overlapX), overlapY: Math.round(overlapY) });
+          }
+        }
+      }
+
+      // Check floating world callouts for horizontal edge clipping AND overlapping pileups
+      const visibleCallouts = [];
+      for (const co of document.querySelectorAll('.world-callout')) {
+        const st = window.getComputedStyle(co);
+        if (st.display === 'none' || parseFloat(st.opacity) < 0.05) continue;
+        const r = co.getBoundingClientRect();
+        if (r.width > 4 && r.height > 4) {
+          visibleCallouts.push({ text: (co.textContent || '').trim().slice(0, 45), r });
+          if (r.left < 0 || r.right > vw) {
+            clipped.push({
+              text: `CALLOUT_CLIP: ${(co.textContent || '').trim().slice(0, 45)}`,
+              sw: Math.round(r.width),
+              cw: vw,
+            });
+          }
+        }
+      }
+      for (let i = 0; i < visibleCallouts.length; i++) {
+        for (let j = i + 1; j < visibleCallouts.length; j++) {
+          const a = visibleCallouts[i];
+          const b = visibleCallouts[j];
+          const ox = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+          const oy = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+          if (ox > 8 && oy > 6) {
+            hudCollisions.push({
+              a: `callout:${a.text}`,
+              b: `callout:${b.text}`,
+              overlapX: Math.round(ox),
+              overlapY: Math.round(oy),
+            });
+          }
+        }
+      }
+
+      const canvas = document.querySelector('#webgl-mount canvas');
+      const canvasRect = canvas ? canvas.getBoundingClientRect() : null;
+      if (!canvasRect || canvasRect.width < 200 || canvasRect.height < 200) {
+        collapsed.push('webgl-canvas-collapsed');
+      }
+
+      const perf = window.__NEWTON_BLACK__ ? window.__NEWTON_BLACK__.getPerformance() : null;
+      const hud = window.__NEWTON_BLACK__ ? window.__NEWTON_BLACK__.getHud() : null;
+
+      return {
+        label: lbl,
+        viewport: `${vw}x${vh}`,
+        phase: hud?.phase,
+        score: hud?.score,
+        pearls: hud?.pearls,
+        onboarding: hud?.onboarding ?? null,
+        perf: perf ? { ...perf, measuredFps } : { measuredFps },
+        bannedSparkles,
+        bannedCopyFound,
+        titleVerbsPresent,
+        trapezoidButtons,
+        clippedCount: clipped.length,
+        clipped: clipped.slice(0, 8),
+        smallFontCount: smallFonts.length,
+        smallFonts: smallFonts.slice(0, 8),
+        tinyKeyButtons,
+        outOfBounds,
+        duplicateButtons,
+        hudCollisions,
+        collapsed,
+      };
+    },
+    {
+      lbl: label,
+      bannedCopy: BANNED_AI_COPY,
+      checkTitleVerbs: Boolean(opts.checkTitleVerbs),
+      checkDuplicateButtons: Boolean(opts.checkDuplicateButtons),
+      measuredFps: realFps,
+    }
+  );
+}
+
+async function dragOnCanvas(page, x1, y1, x2, y2, steps = 14, stepMs = 16) {
   await page.mouse.move(x1, y1);
   await page.mouse.down();
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;
     await page.mouse.move(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
-    await page.waitForTimeout(18);
+    await page.waitForTimeout(stepMs);
   }
   await page.mouse.up();
+}
+
+async function shortTapCanvas(page, x, y) {
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.waitForTimeout(55);
+  await page.mouse.up();
+}
+
+function fileDiffRatio(pathA, pathB) {
+  const bufA = fs.readFileSync(pathA);
+  const bufB = fs.readFileSync(pathB);
+  if (bufA.equals(bufB)) return 0;
+  const len = Math.min(bufA.length, bufB.length);
+  let diff = Math.abs(bufA.length - bufB.length);
+  for (let i = 0; i < len; i++) {
+    if (bufA[i] !== bufB[i]) diff++;
+  }
+  return Number((diff / Math.max(bufA.length, bufB.length, 1)).toFixed(4));
 }
 
 async function run() {
@@ -95,6 +433,7 @@ async function run() {
   const consoleErrors = [];
   const failedRequests = [];
   const audits = [];
+  const motionTelemetry = {};
 
   try {
     const context = await browser.newContext({
@@ -117,125 +456,452 @@ async function run() {
       }
     });
 
+    // Clear storage first to guarantee true cold-player first launch
     await page.goto(URL, { waitUntil: 'networkidle', timeout: 30000 });
-    await page.waitForTimeout(2000);
+    await page.evaluate(() => {
+      try {
+        localStorage.clear();
+      } catch {
+        // ignore
+      }
+    });
+    await page.reload({ waitUntil: 'networkidle', timeout: 30000 });
+    await page.waitForTimeout(1800);
 
-    // Inspect WebGL info
+    // Probe WebGL2 + GPU renderer
     const glInfo = await page.evaluate(() => {
       const c = document.querySelector('#webgl-mount canvas');
-      if (!c) return { ok: false };
-      return { ok: true, w: c.width, h: c.height, hasGlobal: Boolean(window.__NEWTON_BLACK__) };
+      const probe = document.createElement('canvas');
+      const gl2 = probe.getContext('webgl2');
+      let renderer = 'unknown';
+      let halfFloat = false;
+      if (gl2) {
+        const dbg = gl2.getExtension('WEBGL_debug_renderer_info');
+        if (dbg) renderer = gl2.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
+        halfFloat = Boolean(gl2.getExtension('EXT_color_buffer_float') || gl2.getExtension('EXT_color_buffer_half_float'));
+      }
+      return {
+        canvasOk: Boolean(c),
+        w: c?.width ?? 0,
+        h: c?.height ?? 0,
+        webgl2: Boolean(gl2),
+        renderer,
+        halfFloatFbo: halfFloat,
+        hasGlobal: Boolean(window.__NEWTON_BLACK__),
+      };
     });
     console.log('WEBGL_INFO:', JSON.stringify(glInfo));
 
-    // 1. Mobile Portrait Title Screen (390x844)
-    await dragOnCanvas(page, 120, 420, 270, 380, 10);
+    // =========================================================================
+    // 01. Mobile Portrait (390x844) — Cold-Player Start Screen
+    // =========================================================================
+    await dragOnCanvas(page, 130, 390, 260, 350, 10, 14);
     await page.waitForTimeout(250);
     await page.screenshot({ path: path.join(OUT_DIR, '01_title_mobile_portrait.png') });
-    audits.push(await domAudit(page, '01_title_mobile_portrait'));
+    audits.push(await domAudit(page, '01_title_mobile_portrait', { checkTitleVerbs: true, measureFps: true }));
 
-    // 2. Mobile Portrait Guided Onboarding (Chamber 1)
-    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c1_1'));
-    await page.waitForTimeout(1400);
-    await page.screenshot({ path: path.join(OUT_DIR, '02_gameplay_onboarding_portrait.png') });
-    audits.push(await domAudit(page, '02_gameplay_onboarding_portrait'));
-
-    // 3. Mobile Portrait Mid-Action Combat (Drag + Pop + Shred + Pearl)
-    await dragOnCanvas(page, 130, 500, 260, 360, 14);
-    await page.waitForTimeout(200);
-    await page.evaluate(() => window.__NEWTON_BLACK__.triggerDemoBurst());
-    await page.waitForTimeout(450);
-    await page.screenshot({ path: path.join(OUT_DIR, '03_gameplay_action_portrait.png') });
-    audits.push(await domAudit(page, '03_gameplay_action_portrait'));
-
-    // 4. Mobile Portrait Boss 1 (Capillary Broodmother)
-    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c1_5'));
-    await page.waitForTimeout(1500);
-    await dragOnCanvas(page, 120, 480, 250, 370, 12);
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(OUT_DIR, '04_boss1_portrait.png') });
-    audits.push(await domAudit(page, '04_boss1_portrait'));
-
-    // 5. Mobile Portrait Brass Chamber Atlas
-    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('atlas'));
-    await page.waitForTimeout(600);
-    await page.screenshot({ path: path.join(OUT_DIR, '05_atlas_portrait.png') });
-    audits.push(await domAudit(page, '05_atlas_portrait'));
-
-    // 6. Mobile Portrait Reagent Draft
-    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('reagent_draft'));
-    await page.waitForTimeout(600);
-    await page.screenshot({ path: path.join(OUT_DIR, '06_reagent_draft_portrait.png') });
-    audits.push(await domAudit(page, '06_reagent_draft_portrait'));
-
-    // 7. Mobile Portrait Visual Field Guide (Codex)
-    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('codex'));
-    await page.waitForTimeout(600);
-    await page.screenshot({ path: path.join(OUT_DIR, '07_codex_portrait.png') });
-    audits.push(await domAudit(page, '07_codex_portrait'));
-
-    // 8. Mobile Portrait Atelier Themes
-    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('atelier'));
-    await page.waitForTimeout(600);
-    await page.screenshot({ path: path.join(OUT_DIR, '08_atelier_portrait.png') });
-    audits.push(await domAudit(page, '08_atelier_portrait'));
-
-    // 9. Mobile Landscape (844x390) — Hex Chamber + Sunbeam + Side-Docked HUD
-    await page.setViewportSize({ width: 844, height: 390 });
-    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c2_1'));
-    await page.waitForTimeout(1400);
-    await dragOnCanvas(page, 340, 220, 480, 170, 12);
-    await page.waitForTimeout(350);
-    await page.screenshot({ path: path.join(OUT_DIR, '09_gameplay_landscape_hex.png') });
-    audits.push(await domAudit(page, '09_gameplay_landscape_hex'));
-
-    // 10. Laptop Desktop (1280x800) — Title Screen with Dirty-Save Reload Check
+    // =========================================================================
+    // 02. Laptop Desktop (1280x800) — Cold-Player Start Screen
+    // =========================================================================
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.reload({ waitUntil: 'networkidle' });
-    await page.waitForTimeout(1600);
-    await page.screenshot({ path: path.join(OUT_DIR, '10_title_desktop_1280.png') });
-    audits.push(await domAudit(page, '10_title_desktop_1280'));
+    await page.waitForTimeout(700);
+    await page.screenshot({ path: path.join(OUT_DIR, '02_title_desktop_1280.png') });
+    audits.push(await domAudit(page, '02_title_desktop_1280', { checkTitleVerbs: true, measureFps: true }));
 
-    // 11. Desktop 1080p (1920x1080) — Boss 4 Rival Sovereign on 3D Catenoid!
+    // =========================================================================
+    // 03–09. Mobile Portrait (390x844) — Live Interactive Onboarding & Motion
+    // =========================================================================
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(500);
+
+    // Click the real PLAY button (tests real CTA + 3D Camera Dive!)
+    const clickedPlay = await page.evaluate(() => {
+      const btn = document.querySelector('[data-action="continue"]');
+      if (btn instanceof HTMLElement) {
+        btn.click();
+        return true;
+      }
+      return false;
+    });
+    if (!clickedPlay) {
+      await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c1_1'));
+    }
+    // Wait for smooth 3D Camera Dive to settle into Chamber 1 Beat 0
+    await page.waitForTimeout(1300);
+
+    // 03. Onboarding Beat 0 Initial State
+    await page.screenshot({ path: path.join(OUT_DIR, '03_onboarding_beat0_initial.png') });
+    const beat0Audit = await domAudit(page, '03_onboarding_beat0_initial', { measureFps: true });
+    audits.push(beat0Audit);
+    motionTelemetry.beat0 = beat0Audit.onboarding;
+
+    // 04–06. REAL DRAG ACTION MULTI-FRAME SEQUENCE (t=0ms, +250ms, +500ms)
+    const p04 = path.join(OUT_DIR, '04_drag_t0ms.png');
+    const p05 = path.join(OUT_DIR, '05_drag_t250ms.png');
+    const p06 = path.join(OUT_DIR, '06_drag_t500ms.png');
+
+    await page.mouse.move(115, 485);
+    await page.mouse.down();
+    // Move slightly to start wake and snap t=0ms
+    await page.mouse.move(145, 455);
+    await page.screenshot({ path: p04 });
+
+    // Continue carving across the film over ~250ms
+    for (let i = 1; i <= 10; i++) {
+      const t = i / 10;
+      await page.mouse.move(145 + (275 - 145) * t, 455 + (355 - 455) * t);
+      await page.waitForTimeout(22);
+    }
+    await page.screenshot({ path: p05 });
+    await page.mouse.up();
+
+    // Wait +250ms more (total +500ms from drag start) to see black trap & fluid wake
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: p06 });
+    const postDragAudit = await domAudit(page, '06_drag_t500ms');
+    audits.push(postDragAudit);
+    motionTelemetry.postDragOnboarding = postDragAudit.onboarding;
+    motionTelemetry.dragDiff_0_to_250 = fileDiffRatio(p04, p05);
+    motionTelemetry.dragDiff_250_to_500 = fileDiffRatio(p05, p06);
+
+    // 07. POP & 3D CRYSTAL SHATTER
+    // Do a second carve + trigger burst/shatter so 3D faceted crystal shards are caught mid-flight!
+    await dragOnCanvas(page, 250, 480, 140, 380, 12, 14);
+    await page.waitForTimeout(220);
+    await page.evaluate(() => {
+      if (window.__NEWTON_BLACK__?.triggerDemoBurst) {
+        window.__NEWTON_BLACK__.triggerDemoBurst();
+      }
+    });
+    await page.waitForTimeout(140);
+    await page.screenshot({ path: path.join(OUT_DIR, '07_pop_shatter_portrait.png') });
+    audits.push(await domAudit(page, '07_pop_shatter_portrait'));
+
+    // 08. SLASH-TO-STITCH (Fast swipe across the open hole!)
+    await page.waitForTimeout(500);
+    // Swipe swiftly right through the arena center/offset where holes live
+    await dragOnCanvas(page, 105, 430, 295, 410, 6, 10);
+    await page.waitForTimeout(90);
+    await page.screenshot({ path: path.join(OUT_DIR, '08_slash_stitch_portrait.png') });
+    audits.push(await domAudit(page, '08_slash_stitch_portrait'));
+
+    // 09. TAP-FOR-SHOCKWAVE (Marangoni Pearl!)
+    await page.waitForTimeout(300);
+    const pearlsBefore = await page.evaluate(() => window.__NEWTON_BLACK__?.getHud()?.pearls ?? -1);
+    await shortTapCanvas(page, 195, 420);
+    await page.waitForTimeout(140);
+    const pearlsAfter = await page.evaluate(() => window.__NEWTON_BLACK__?.getHud()?.pearls ?? -1);
+    motionTelemetry.pearlsBeforeTap = pearlsBefore;
+    motionTelemetry.pearlsAfterTap = pearlsAfter;
+    await page.screenshot({ path: path.join(OUT_DIR, '09_tap_pearl_portrait.png') });
+    audits.push(await domAudit(page, '09_tap_pearl_portrait'));
+
+    // =========================================================================
+    // 10. Mobile Portrait (390x844) — ALL 5 ACT WORLDS & ALL 5 BOSSES
+    // =========================================================================
+    // Act 2-1 Portrait (Monsoon Copper Observatory)
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c2_1'));
+    await page.waitForTimeout(1100);
+    await page.screenshot({ path: path.join(OUT_DIR, '10_act2_monsoon_portrait.png') });
+    audits.push(await domAudit(page, '10_act2_monsoon_portrait'));
+
+    // Act 4-1 Portrait (Vermilion Mirage Sunset Aqueducts)
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c4_1'));
+    await page.waitForTimeout(1100);
+    await page.screenshot({ path: path.join(OUT_DIR, '10_act4_vermilion_portrait.png') });
+    audits.push(await domAudit(page, '10_act4_vermilion_portrait'));
+
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c1_5'));
+    await page.waitForTimeout(1300);
+    await dragOnCanvas(page, 120, 490, 260, 360, 12, 14);
+    await page.waitForTimeout(260);
+    await page.screenshot({ path: path.join(OUT_DIR, '10a_boss1_broodmother_portrait.png') });
+    audits.push(await domAudit(page, '10a_boss1_broodmother_portrait', { measureFps: true }));
+
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c2_5'));
+    await page.waitForTimeout(1200);
+    await page.screenshot({ path: path.join(OUT_DIR, '10b_boss2_helios_portrait.png') });
+    audits.push(await domAudit(page, '10b_boss2_helios_portrait'));
+
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c3_1'));
+    await page.waitForTimeout(1100);
+    await page.screenshot({ path: path.join(OUT_DIR, '10c_act3_cryo_molten_portrait.png') });
+    audits.push(await domAudit(page, '10c_act3_cryo_molten_portrait'));
+
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c3_5'));
+    await page.waitForTimeout(1200);
+    await page.screenshot({ path: path.join(OUT_DIR, '10d_boss3_lung_portrait.png') });
+    audits.push(await domAudit(page, '10d_boss3_lung_portrait'));
+
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c1_2'));
+    await page.waitForTimeout(1000);
+    await page.screenshot({ path: path.join(OUT_DIR, '10f_chamber2_pins_portrait.png') });
+    audits.push(await domAudit(page, '10f_chamber2_pins_portrait'));
+
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c1_3'));
+    await page.waitForTimeout(1000);
+    await page.screenshot({ path: path.join(OUT_DIR, '10g_chamber3_sweeper_portrait.png') });
+    audits.push(await domAudit(page, '10g_chamber3_sweeper_portrait'));
+
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c1_4'));
+    await page.waitForTimeout(1000);
+    await page.screenshot({ path: path.join(OUT_DIR, '10h_chamber4_gravity_tilt_portrait.png') });
+    audits.push(await domAudit(page, '10h_chamber4_gravity_tilt_portrait'));
+
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c5_1'));
+    await page.waitForTimeout(1100);
+    await page.screenshot({ path: path.join(OUT_DIR, '10e_act5_eclipse_portrait.png') });
+    audits.push(await domAudit(page, '10e_act5_eclipse_portrait'));
+
+    // =========================================================================
+    // 11. Mobile Landscape (844x390) — Start (cold + progressed), Hex, Boss 1
+    // =========================================================================
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('title'));
+    await page.waitForTimeout(700);
+    await page.screenshot({ path: path.join(OUT_DIR, '11a_landscape_start_844x390.png') });
+    audits.push(await domAudit(page, '11a_landscape_start_844x390', { checkTitleVerbs: true }));
+
+    // Simulate progressed save (Chamber 25 "Absolute Zero" unlocked) to verify CONTINUE never clips in 844x390!
+    await page.evaluate(() => {
+      try {
+        const raw = localStorage.getItem('newton_black_save_v1');
+        const data = raw ? JSON.parse(raw) : {};
+        data.highestUnlockedIndex = 25;
+        data.essences = 1250;
+        localStorage.setItem('newton_black_save_v1', JSON.stringify(data));
+      } catch {}
+    });
+    await page.reload({ waitUntil: 'networkidle', timeout: 30000 });
+    await page.waitForTimeout(1000);
+    await page.screenshot({ path: path.join(OUT_DIR, '11c_landscape_start_progressed_844x390.png') });
+    audits.push(await domAudit(page, '11c_landscape_start_progressed_844x390', { checkTitleVerbs: true }));
+
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c2_1'));
+    await page.waitForTimeout(1300);
+    await dragOnCanvas(page, 340, 230, 495, 165, 12, 14);
+    await page.waitForTimeout(260);
+    await page.screenshot({ path: path.join(OUT_DIR, '11_landscape_hex_844x390.png') });
+    audits.push(await domAudit(page, '11_landscape_hex_844x390', { measureFps: true }));
+
+    await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c1_5'));
+    await page.waitForTimeout(1000);
+    await page.screenshot({ path: path.join(OUT_DIR, '11b_landscape_boss1_844x390.png') });
+    audits.push(await domAudit(page, '11b_landscape_boss1_844x390'));
+
+    // =========================================================================
+    // 12. Desktop 1080p (1920x1080) — Boss 4 Rival Sovereign on 3D Catenoid
+    // =========================================================================
     await page.setViewportSize({ width: 1920, height: 1080 });
     await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c4_5'));
     await page.waitForTimeout(1500);
     await page.evaluate(() => window.__NEWTON_BLACK__.triggerDemoBurst());
-    await page.waitForTimeout(450);
-    await page.screenshot({ path: path.join(OUT_DIR, '11_boss4_catenoid_desktop.png') });
-    audits.push(await domAudit(page, '11_boss4_catenoid_desktop'));
+    await page.waitForTimeout(320);
+    await page.screenshot({ path: path.join(OUT_DIR, '12_boss4_catenoid_1920x1080.png') });
+    audits.push(await domAudit(page, '12_boss4_catenoid_1920x1080', { measureFps: true }));
 
-    // 12. Mobile Portrait (390x844) — Final Boss 5 (NEWTON BLACK: Absolute Zero!)
+    // =========================================================================
+    // 13. Mobile Portrait (390x844) — Boss 5 (Absolute Zero)
+    // =========================================================================
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => window.__NEWTON_BLACK__.startChamber('c5_5'));
-    await page.waitForTimeout(1500);
-    await dragOnCanvas(page, 120, 480, 260, 360, 12);
-    await page.waitForTimeout(350);
-    await page.screenshot({ path: path.join(OUT_DIR, '12_boss5_absolute_zero_portrait.png') });
-    audits.push(await domAudit(page, '12_boss5_absolute_zero_portrait'));
+    await page.waitForTimeout(1400);
+    await dragOnCanvas(page, 120, 480, 260, 360, 12, 14);
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(OUT_DIR, '13_boss5_portrait.png') });
+    audits.push(await domAudit(page, '13_boss5_portrait', { measureFps: true }));
 
-    // 13. Mobile Portrait (390x844) — Victory Ceremony Screen
+    // =========================================================================
+    // 14. Mobile Portrait (390x844) — Chamber Atlas
+    // =========================================================================
+    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('atlas'));
+    await page.waitForTimeout(550);
+    await page.screenshot({ path: path.join(OUT_DIR, '14_atlas_portrait.png') });
+    audits.push(await domAudit(page, '14_atlas_portrait'));
+
+    // =========================================================================
+    // 15. Mobile Portrait (390x844) — Reagent Draft
+    // =========================================================================
+    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('reagent_draft'));
+    await page.waitForTimeout(550);
+    await page.screenshot({ path: path.join(OUT_DIR, '15_reagent_draft_portrait.png') });
+    audits.push(await domAudit(page, '15_reagent_draft_portrait'));
+
+    // =========================================================================
+    // 16. Mobile Portrait (390x844) — Atelier (Live 3D View + Locked Theme Check)
+    // =========================================================================
+    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('atelier'));
+    await page.waitForTimeout(650);
+    await page.screenshot({ path: path.join(OUT_DIR, '16_atelier_portrait.png') });
+    audits.push(await domAudit(page, '16_atelier_portrait'));
+
+    // Click a locked theme (Murano) to verify zero button/text squish!
+    await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('#ui-layer button')).find((b) =>
+        (b.textContent || '').toLowerCase().includes('murano')
+      );
+      if (btn instanceof HTMLElement) btn.click();
+    });
+    await page.waitForTimeout(450);
+    await page.screenshot({ path: path.join(OUT_DIR, '16b_atelier_locked_theme_portrait.png') });
+    audits.push(await domAudit(page, '16b_atelier_locked_theme_portrait'));
+
+    // =========================================================================
+    // 17. Mobile Portrait (390x844) — Victory, Defeat, Pause, Codex
+    // =========================================================================
     await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('victory'));
-    await page.waitForTimeout(600);
-    await page.screenshot({ path: path.join(OUT_DIR, '13_victory_ceremony_portrait.png') });
-    audits.push(await domAudit(page, '13_victory_ceremony_portrait'));
+    await page.waitForTimeout(550);
+    await page.screenshot({ path: path.join(OUT_DIR, '17_victory_ceremony_portrait.png') });
+    audits.push(await domAudit(page, '17_victory_ceremony_portrait', { checkDuplicateButtons: true }));
+
+    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('defeat'));
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: path.join(OUT_DIR, '17b_defeat_portrait.png') });
+    audits.push(await domAudit(page, '17b_defeat_portrait', { checkDuplicateButtons: true }));
+
+    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('paused'));
+    await page.waitForTimeout(450);
+    await page.screenshot({ path: path.join(OUT_DIR, '17c_paused_portrait.png') });
+    audits.push(await domAudit(page, '17c_paused_portrait'));
+
+    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('codex'));
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: path.join(OUT_DIR, '17d_codex_portrait.png') });
+    audits.push(await domAudit(page, '17d_codex_portrait'));
+
+    // =========================================================================
+    // 18. Mobile Portrait (390x844) — Settings (LOW -> AUTO + single-row bar)
+    // =========================================================================
+    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('settings'));
+    await page.waitForTimeout(450);
+    await page.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll('#ui-layer button'));
+      const lowBtn = btns.find((b) => (b.textContent || '').trim().toUpperCase() === 'LOW');
+      if (lowBtn instanceof HTMLElement) lowBtn.click();
+    });
+    await page.waitForTimeout(250);
+    await page.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll('#ui-layer button'));
+      const autoBtn = btns.find((b) => (b.textContent || '').trim().toUpperCase() === 'AUTO');
+      if (autoBtn instanceof HTMLElement) autoBtn.click();
+    });
+    await page.waitForTimeout(450);
+    const settingsQualityCheck = await page.evaluate(() => {
+      const labels = ['AUTO', 'ULTRA', 'HIGH', 'MED', 'MEDIUM', 'LOW'];
+      const qBtns = Array.from(document.querySelectorAll('#ui-layer button')).filter((b) =>
+        labels.includes((b.textContent || '').trim().toUpperCase())
+      );
+      const tops = [...new Set(qBtns.map((b) => Math.round(b.getBoundingClientRect().top / 6)))];
+      const headerText = (document.querySelector('#ui-layer')?.innerText || '').split('\n')[0] || '';
+      return { buttonCount: qBtns.length, rowCount: tops.length, headerText };
+    });
+    motionTelemetry.settingsQualityCheck = settingsQualityCheck;
+    await page.screenshot({ path: path.join(OUT_DIR, '18_settings_portrait.png') });
+    audits.push(await domAudit(page, '18_settings_portrait'));
+
+    // =========================================================================
+    // COMPUTE RUTHLESS AUTO-FAIL SUMMARY
+    // =========================================================================
+    const autoFails = [];
+    if (consoleErrors.length > 0) autoFails.push(`CONSOLE_ERRORS(${consoleErrors.length})`);
+    if (failedRequests.length > 0) autoFails.push(`FAILED_REQUESTS(${failedRequests.length})`);
+    if (motionTelemetry.dragDiff_0_to_250 === 0 && motionTelemetry.dragDiff_250_to_500 === 0) {
+      autoFails.push('STATIC_CANVAS_NO_DRAG_MOTION');
+    }
+
+    for (const a of audits) {
+      if (a.bannedSparkles.length > 0) autoFails.push(`${a.label}:BANNED_SPARKLES(${a.bannedSparkles.join(',')})`);
+      if (a.bannedCopyFound.length > 0) autoFails.push(`${a.label}:BANNED_AI_COPY(${a.bannedCopyFound.join(',')})`);
+      if (a.trapezoidButtons.length > 0) autoFails.push(`${a.label}:TRAPEZOID_BUTTONS(${a.trapezoidButtons.length})`);
+      if (a.titleVerbsPresent) {
+        const missing = Object.entries(a.titleVerbsPresent)
+          .filter(([, ok]) => !ok)
+          .map(([k]) => k.toUpperCase());
+        if (missing.length > 0) autoFails.push(`${a.label}:MISSING_TITLE_VERBS(${missing.join(',')})`);
+      }
+      if (a.clippedCount > 0) autoFails.push(`${a.label}:CLIPPED_TEXT(${a.clippedCount})`);
+      if (a.smallFontCount > 0) autoFails.push(`${a.label}:SMALL_FONTS<12.5px(${a.smallFontCount})`);
+      if (a.tinyKeyButtons.length > 0) autoFails.push(`${a.label}:BUTTONS<44px(${a.tinyKeyButtons.length})`);
+      if (a.outOfBounds.length > 0) autoFails.push(`${a.label}:OUT_OF_BOUNDS(${a.outOfBounds.length})`);
+      if (a.duplicateButtons.length > 0) autoFails.push(`${a.label}:DUPLICATE_BUTTONS(${a.duplicateButtons.map((d) => d.label).join(',')})`);
+      if (a.hudCollisions.length > 0) autoFails.push(`${a.label}:HUD_COLLISIONS(${a.hudCollisions.length})`);
+      if (a.collapsed.length > 0) autoFails.push(`${a.label}:CANVAS_COLLAPSED`);
+      const fpsVal = a.perf?.measuredFps ?? a.perf?.fps;
+      if (typeof fpsVal === 'number' && fpsVal > 0 && fpsVal < 50) {
+        autoFails.push(`${a.label}:LOW_FPS(${fpsVal})`);
+      }
+    }
+
+    // =========================================================================
+    // ANTI-BLACK-VOID & 5-ACT DIVERSITY PIXEL GATE (390x844 Portrait)
+    // =========================================================================
+    const worldShots = [
+      { id: 'act1_solar', file: '03_onboarding_beat0_initial.png', minLuma: 36 },
+      { id: 'act2_monsoon', file: '10_act2_monsoon_portrait.png', minLuma: 22 },
+      { id: 'act3_borealis', file: '10c_act3_cryo_molten_portrait.png', minLuma: 22 },
+      { id: 'act4_vermilion', file: '10_act4_vermilion_portrait.png', minLuma: 36 },
+      { id: 'act5_eclipse', file: '13_boss5_portrait.png', minLuma: 8 },
+    ];
+    const worldColorAudit = {};
+    for (const ws of worldShots) {
+      const full = path.join(OUT_DIR, ws.file);
+      if (fs.existsSync(full)) {
+        const stats = sampleOuterWorldColor(full);
+        worldColorAudit[ws.id] = stats;
+        if (stats.meanLuma < ws.minLuma) {
+          autoFails.push(`DEAD_BLACK_VOID(${ws.id}:luma=${stats.meanLuma}<${ws.minLuma})`);
+        }
+      }
+    }
+    const worldIds = Object.keys(worldColorAudit);
+    const minPairDistances = [];
+    for (let i = 0; i < worldIds.length; i++) {
+      for (let j = i + 1; j < worldIds.length; j++) {
+        const a = worldColorAudit[worldIds[i]];
+        const b = worldColorAudit[worldIds[j]];
+        const dist = Math.round(Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b));
+        minPairDistances.push({ pair: `${worldIds[i]}_vs_${worldIds[j]}`, dist });
+        if (dist < 20) {
+          autoFails.push(`ACTS_LOOK_TOO_SIMILAR(${worldIds[i]}_vs_${worldIds[j]}:rgbDist=${dist}<20)`);
+        }
+      }
+    }
 
     const report = {
       url: URL,
       outDir: OUT_DIR,
+      glInfo,
+      motionTelemetry,
+      worldColorAudit,
+      minPairDistances,
       consoleErrors,
       failedRequests,
+      autoFails,
       audits,
     };
     fs.writeFileSync(path.join(OUT_DIR, 'audit_report.json'), JSON.stringify(report, null, 2));
-    console.log('AUDIT_SUMMARY:', JSON.stringify({
-      consoleErrors: consoleErrors.length,
-      failedRequests: failedRequests.length,
-      shots: 13,
-      fpsSamples: audits.map((a) => `${a.label}:${a.perf?.fps ?? '?'}`),
-      clippedIssues: audits.filter((a) => a.clippedCount > 0).map((a) => ({ l: a.label, c: a.clipped })),
-      tinyButtons: audits.filter((a) => a.tinyButtons.length > 0).map((a) => ({ l: a.label, b: a.tinyButtons })),
-    }, null, 2));
+
+    console.log(
+      'AUDIT_SUMMARY:',
+      JSON.stringify(
+        {
+          shots: audits.length + 2,
+          webgl2: glInfo.webgl2,
+          gpu: glInfo.renderer,
+          consoleErrors: consoleErrors.length,
+          failedRequests: failedRequests.length,
+          worldColorAudit,
+          motionTelemetry,
+          fpsSamples: audits
+            .filter((a) => a.perf?.measuredFps || a.perf?.fps)
+            .map((a) => `${a.label}:gov=${a.perf?.fps ?? '?'}/raf=${a.perf?.measuredFps ?? '?'}`),
+          autoFailCount: autoFails.length,
+          autoFails,
+        },
+        null,
+        2
+      )
+    );
 
     if (consoleErrors.length > 0) console.log('CONSOLE_ERRORS:', consoleErrors);
     if (failedRequests.length > 0) console.log('FAILED_REQUESTS:', failedRequests);

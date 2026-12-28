@@ -47,8 +47,13 @@ export class QualityGovernor implements IQualityGovernor {
   }
   get dprCap(): number {
     const base = PROFILES[this.activeTier].dprCap;
-    if (typeof window !== 'undefined' && window.innerWidth >= 1200) {
-      return Math.min(base, 1.25);
+    if (typeof window !== 'undefined') {
+      if (window.innerWidth >= 1600) {
+        return Math.min(base, 1.0);
+      }
+      if (window.innerWidth >= 1200) {
+        return Math.min(base, 1.25);
+      }
     }
     return base;
   }
@@ -64,8 +69,21 @@ export class QualityGovernor implements IQualityGovernor {
 
   setPreference(pref: 'auto' | QualityTier): void {
     this.preference = pref;
+    this.lowStreakSec = 0;
+    this.highStreakSec = 0;
     if (pref !== 'auto') {
       this.activeTier = pref;
+    } else {
+      // Immediately re-evaluate active tier from live FPS so LOW -> AUTO snaps straight to ULTRA/HIGH
+      if (this.emaFps >= 54) {
+        this.activeTier = 'ultra';
+      } else if (this.emaFps >= 45) {
+        this.activeTier = 'high';
+      } else if (this.emaFps >= 34) {
+        this.activeTier = 'medium';
+      } else {
+        this.activeTier = 'low';
+      }
     }
   }
 

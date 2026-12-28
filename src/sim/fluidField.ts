@@ -45,12 +45,12 @@ export class SoapFilmField implements IFluidField {
         const nx = (x / (w - 1)) * 2 - 1;
         const i = y * w + x;
         const r = Math.hypot(nx, ny);
-        // Thick emerald meniscus near copper rim, rich gold/magenta swirling optical bands inside
+        // Thick emerald meniscus near rim, crisp gold/magenta swirling interference bands inside
         const swirl =
           Math.sin(nx * 3.2 + seed + Math.cos(ny * 2.7 - seed * 0.6)) * 105 +
           Math.cos(ny * 3.8 - seed * 0.5 + Math.sin(nx * 2.5)) * 75;
         const rimMeniscus = Math.max(0, r - 0.65) * 340;
-        const nm = Math.max(130, Math.min(640, 355 + swirl + rimMeniscus));
+        const nm = Math.max(130, Math.min(640, 345 + swirl + rimMeniscus));
         this.thick[i] = nm;
         this.thickNext[i] = nm;
         this.waveHeight[i] = 0;
@@ -89,8 +89,9 @@ export class SoapFilmField implements IFluidField {
     if (len < 0.0005) return;
     const ux = dx / len;
     const uy = dy / len;
-    const speedBoost = Math.min(2.2, 0.75 + len * 18);
-    const rad = 8.5;
+    // 2x snappier stylus responsiveness: crisp gold crest plowed forward, decisive silver-to-black wake carved behind
+    const speedBoost = Math.min(2.65, 0.9 + len * 24);
+    const rad = 9.2;
     const w = this.simWidth;
     const h = this.simHeight;
 
@@ -106,20 +107,21 @@ export class SoapFilmField implements IFluidField {
         const rx = xx - gx;
         const dist = Math.hypot(rx, ry);
         if (dist >= rad) continue;
-        const falloff = Math.pow(1 - dist / rad, 1.8);
-        const dot = (rx * ux + ry * uy) / (dist + 0.65);
+        const falloff = Math.pow(1 - dist / rad, 1.55);
+        const dot = (rx * ux + ry * uy) / (dist + 0.55);
         const idx = row + xx;
 
-        if (dot > 0.08) {
-          // Plow luminous thick Gold/Magenta crest ahead of thumb
-          const push = falloff * dot * 92 * crestPower * speedBoost;
-          this.thick[idx] = Math.min(680, this.thick[idx] + push);
-          this.waveVel[idx] += falloff * 0.65 * crestPower;
+        if (dot > 0.06) {
+          // Plow luminous thick Gold/Magenta crest ahead of thumb with sculpted 3D heave
+          const push = falloff * dot * 112 * crestPower * speedBoost;
+          this.thick[idx] = Math.min(685, this.thick[idx] + push);
+          this.waveVel[idx] += falloff * 1.18 * crestPower;
         } else {
-          // Drain razor-thin Silver -> Newton Black trap wake behind thumb
-          const drain = falloff * (0.55 + Math.abs(dot) * 0.85) * 145 * drainPower * speedBoost;
+          // Decisively drain gleaming Silver -> Newton Black trap wake behind thumb with trough dip
+          const trenchBoost = dot < -0.25 ? 1.35 : 0.85;
+          const drain = falloff * (0.65 + Math.abs(dot) * 0.95) * trenchBoost * 215 * drainPower * speedBoost;
           this.thick[idx] = Math.max(4, this.thick[idx] - drain);
-          this.waveVel[idx] -= falloff * 0.45;
+          this.waveVel[idx] -= falloff * 0.88;
         }
       }
     }
@@ -127,7 +129,7 @@ export class SoapFilmField implements IFluidField {
 
   applyPearlWave(x: number, y: number, radius: number, strength: number): void {
     const { gx, gy } = this.toGrid(x, y);
-    const gr = Math.max(4, radius * this.simWidth * 0.5);
+    const gr = Math.max(4.5, radius * this.simWidth * 0.5);
     const w = this.simWidth;
     const h = this.simHeight;
     const x0 = Math.max(1, Math.floor(gx - gr));
@@ -142,12 +144,12 @@ export class SoapFilmField implements IFluidField {
         if (dist >= gr) continue;
         const norm = dist / gr;
         const idx = row + xx;
-        // Marangoni radial crest + core surfactant injection
-        const ring = Math.exp(-Math.pow((norm - 0.55) / 0.24, 2));
-        const coreHeal = Math.pow(1 - norm, 2);
-        this.thick[idx] = Math.min(680, this.thick[idx] + (ring * 190 + coreHeal * 140) * strength);
-        this.surfactant[idx] = Math.min(1.0, this.surfactant[idx] + coreHeal * 0.95 * strength);
-        this.waveVel[idx] += (ring * 1.4 - coreHeal * 0.5) * strength;
+        // High-contrast Marangoni radial shockwave crest + core surfactant healing surge
+        const ring = Math.exp(-Math.pow((norm - 0.58) / 0.21, 2));
+        const coreHeal = Math.pow(1 - norm, 1.8);
+        this.thick[idx] = Math.min(690, this.thick[idx] + (ring * 220 + coreHeal * 165) * strength);
+        this.surfactant[idx] = Math.min(1.0, this.surfactant[idx] + (coreHeal * 0.95 + ring * 0.45) * strength);
+        this.waveVel[idx] += (ring * 2.35 - coreHeal * 0.85) * strength;
       }
     }
   }
@@ -155,7 +157,7 @@ export class SoapFilmField implements IFluidField {
   applyHoleVoid(x: number, y: number, radius: number, open: boolean): void {
     const { gx, gy } = this.toGrid(x, y);
     const gr = Math.max(2.5, radius * this.simWidth * 0.5);
-    const rimPad = open ? 5.0 : 2.5;
+    const rimPad = open ? 5.4 : 2.8;
     const totalR = gr + rimPad;
     const w = this.simWidth;
     const h = this.simHeight;
@@ -171,13 +173,13 @@ export class SoapFilmField implements IFluidField {
         if (dist >= totalR) continue;
         const idx = row + xx;
         if (dist < gr) {
-          this.thick[idx] = open ? 0 : Math.min(this.thick[idx], 14);
-          this.waveHeight[idx] *= 0.4;
+          this.thick[idx] = open ? 0 : Math.min(this.thick[idx], 13);
+          this.waveHeight[idx] *= 0.35;
         } else if (open) {
-          // Taylor-Culick piled rim ridge right outside the retracting hole
+          // Smooth Taylor-Culick piled meniscus rim ridge outside retracting tear
           const rimFactor = 1 - (dist - gr) / rimPad;
-          this.thick[idx] = Math.min(680, Math.max(this.thick[idx], 110 + rimFactor * 210));
-          this.waveVel[idx] += rimFactor * 0.55;
+          this.thick[idx] = Math.min(685, Math.max(this.thick[idx], 130 + rimFactor * 235));
+          this.waveVel[idx] += rimFactor * 0.95;
         }
       }
     }
@@ -185,7 +187,7 @@ export class SoapFilmField implements IFluidField {
 
   applyHealPatch(x: number, y: number, radius: number, amount: number): void {
     const { gx, gy } = this.toGrid(x, y);
-    const gr = Math.max(3.5, radius * this.simWidth * 0.5);
+    const gr = Math.max(3.8, radius * this.simWidth * 0.5);
     const w = this.simWidth;
     const h = this.simHeight;
     const x0 = Math.max(1, Math.floor(gx - gr));
@@ -198,10 +200,13 @@ export class SoapFilmField implements IFluidField {
       for (let xx = x0; xx <= x1; xx++) {
         const dist = Math.hypot(xx - gx, yy - gy);
         if (dist >= gr) continue;
-        const f = Math.pow(1 - dist / gr, 1.3);
+        const norm = dist / gr;
+        const f = Math.pow(1 - norm, 1.25);
+        // Elastic stitch snap rebound ring around the welded seam
+        const snapRing = Math.exp(-Math.pow((norm - 0.62) / 0.22, 2));
         const idx = row + xx;
-        this.thick[idx] = Math.min(660, Math.max(this.thick[idx] + amount * f, 260 * f));
-        this.waveVel[idx] += f * 0.9;
+        this.thick[idx] = Math.min(670, Math.max(this.thick[idx] + amount * f, 285 * f));
+        this.waveVel[idx] += f * 1.1 + snapRing * 1.55;
       }
     }
   }
@@ -224,7 +229,7 @@ export class SoapFilmField implements IFluidField {
         const f = 1 - dist / gr;
         const idx = row + xx;
         this.thick[idx] = Math.max(6, this.thick[idx] - amount * f);
-        this.waveVel[idx] -= f * 0.16;
+        this.waveVel[idx] -= f * 0.18;
       }
     }
   }
@@ -237,9 +242,9 @@ export class SoapFilmField implements IFluidField {
     const h = this.simHeight;
     const gxSlope = chamber.gravitySlope.x;
     const gySlope = chamber.gravitySlope.y;
-    const diffRate = 0.11 * (safeDt / 0.016);
-    const waveC2 = 0.24;
-    const waveDamp = Math.pow(0.955, safeDt / 0.016);
+    const diffRate = 0.095 * (safeDt / 0.016);
+    const waveC2 = 0.30;
+    const waveDamp = Math.pow(0.962, safeDt / 0.016);
     const surfDecay = Math.pow(0.94, safeDt / 0.016);
 
     for (let y = 1; y < h - 1; y++) {
@@ -258,8 +263,8 @@ export class SoapFilmField implements IFluidField {
         // Marangoni advection driven by surfactant gradient + gravity drainage slope
         const sGradX = (this.surfactant[i + 1] - this.surfactant[i - 1]) * 0.5;
         const sGradY = (this.surfactant[i + w] - this.surfactant[i - w]) * 0.5;
-        const advX = (r - l) * (sGradX * 42 - gxSlope * 1.45) * safeDt;
-        const advY = (d - u) * (sGradY * 42 - gySlope * 1.45) * safeDt;
+        const advX = (r - l) * (sGradX * 44 - gxSlope * 1.45) * safeDt;
+        const advY = (d - u) * (sGradY * 44 - gySlope * 1.45) * safeDt;
 
         const lap = (l + r + u + d) * 0.25 - c;
         let nextNm = c + lap * diffRate + advX + advY;
@@ -270,7 +275,7 @@ export class SoapFilmField implements IFluidField {
           nextNm += (490 - nextNm) * 0.018;
         } else {
           // Very mild ambient evaporation in higher Acts so player stays proactive
-          const ambientDrift = chamber.index >= 21 ? -2.2 : 0.6;
+          const ambientDrift = chamber.index >= 21 ? -2.2 : 0.45;
           nextNm += ambientDrift * safeDt;
         }
 
@@ -314,12 +319,12 @@ export class SoapFilmField implements IFluidField {
       }
     }
 
-    // Update 3D wave height & enforce lush copper-bezel boundary conditions
+    // Update 3D wave height & enforce lush rim boundary conditions
     for (let y = 1; y < h - 1; y++) {
       const row = y * w;
       for (let x = 1; x < w - 1; x++) {
         const i = row + x;
-        this.waveHeight[i] = Math.max(-1.6, Math.min(1.6, this.waveHeight[i] + this.waveVel[i] * 0.35));
+        this.waveHeight[i] = Math.max(-1.85, Math.min(1.85, this.waveHeight[i] + this.waveVel[i] * 0.38));
       }
     }
 
@@ -372,6 +377,51 @@ export class SoapFilmField implements IFluidField {
     const a = this.thick[i00] * (1 - fx) + this.thick[i00 + 1] * fx;
     const b = this.thick[i00 + w] * (1 - fx) + this.thick[i00 + w + 1] * fx;
     return a * (1 - fy) + b * fy;
+  }
+
+  /**
+   * Injects a localized 3D capillary wave dimple or lift (e.g. creature stride, boss hover, impact splash).
+   */
+  applyWaveRipple(x: number, y: number, radius: number, impulse: number): void {
+    const { gx, gy } = this.toGrid(x, y);
+    const gr = Math.max(2.0, radius * this.simWidth * 0.5);
+    const w = this.simWidth;
+    const h = this.simHeight;
+    const x0 = Math.max(1, Math.floor(gx - gr));
+    const x1 = Math.min(w - 2, Math.ceil(gx + gr));
+    const y0 = Math.max(1, Math.floor(gy - gr));
+    const y1 = Math.min(h - 2, Math.ceil(gy + gr));
+
+    for (let yy = y0; yy <= y1; yy++) {
+      const row = yy * w;
+      for (let xx = x0; xx <= x1; xx++) {
+        const dist = Math.hypot(xx - gx, yy - gy);
+        if (dist >= gr) continue;
+        const norm = dist / gr;
+        const f = Math.pow(1 - norm, 1.6);
+        this.waveVel[row + xx] += impulse * f;
+      }
+    }
+  }
+
+  sampleWaveHeight(x: number, y: number): number {
+    const { gx, gy } = this.toGrid(x, y);
+    const ix = Math.floor(gx);
+    const iy = Math.floor(gy);
+    const fx = gx - ix;
+    const fy = gy - iy;
+    const w = this.simWidth;
+    const i00 = iy * w + ix;
+    const a = this.waveHeight[i00] * (1 - fx) + this.waveHeight[i00 + 1] * fx;
+    const b = this.waveHeight[i00 + w] * (1 - fx) + this.waveHeight[i00 + w + 1] * fx;
+    return a * (1 - fy) + b * fy;
+  }
+
+  sampleWaveSlope(x: number, y: number): Vec2 {
+    const eps = 0.035;
+    const dx = (this.sampleWaveHeight(x + eps, y) - this.sampleWaveHeight(x - eps, y)) / (2 * eps);
+    const dy = (this.sampleWaveHeight(x, y + eps) - this.sampleWaveHeight(x, y - eps)) / (2 * eps);
+    return { x: dx, y: dy };
   }
 
   sampleGradient(x: number, y: number): Vec2 {

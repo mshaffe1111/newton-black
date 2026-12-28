@@ -1,6 +1,23 @@
-import type { AudioSettings, QualityTier, SaveData, ThemeId } from '../contracts/types';
+import { CHAMBERS } from '../contracts/catalog';
+import type { AudioSettings, ChamberId, QualityTier, SaveData, ThemeId } from '../contracts/types';
 
 const STORAGE_KEY = 'newton_black_save_v1';
+
+/**
+ * Unlocks the opening showcase chamber (chamberInAct === 1) of all 5 Worlds on a fresh save
+ * while keeping chambers 2-5 and Bosses earned sequentially inside each Act!
+ */
+export function isChamberUnlocked(
+  save: SaveData,
+  chamber: { id: ChamberId; index: number; chamberInAct: number }
+): boolean {
+  if (chamber.chamberInAct === 1) return true;
+  if (chamber.index <= save.highestUnlockedIndex) return true;
+  if (save.chambers[chamber.id]?.cleared) return true;
+  const prevChamber = CHAMBERS[chamber.index - 2];
+  if (prevChamber && save.chambers[prevChamber.id]?.cleared) return true;
+  return false;
+}
 
 export function createDefaultSave(): SaveData {
   return {
@@ -68,4 +85,28 @@ export function setSaveQualityPreference(save: SaveData, pref: 'auto' | QualityT
   const next: SaveData = { ...save, qualityPreference: pref };
   persistSaveData(next);
   return next;
+}
+
+export function getDailyBestScore(save: SaveData, dateKey: string): number {
+  return Math.max(0, Math.round(save.dailyRecords[dateKey] ?? 0));
+}
+
+export function recordDailyScore(
+  save: SaveData,
+  dateKey: string,
+  rawScore: number
+): { save: SaveData; bestScore: number; isNewBest: boolean } {
+  const score = Math.max(0, Math.round(rawScore));
+  const prevBest = getDailyBestScore(save, dateKey);
+  const isNewBest = score > prevBest;
+  const bestScore = Math.max(prevBest, score);
+  const next: SaveData = {
+    ...save,
+    dailyRecords: {
+      ...save.dailyRecords,
+      [dateKey]: bestScore,
+    },
+  };
+  persistSaveData(next);
+  return { save: next, bestScore, isNewBest };
 }

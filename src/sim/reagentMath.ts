@@ -55,6 +55,128 @@ export const BASE_PHYSICS_STATS: CompiledPhysicsStats = {
   zeroPointSurge: false,
 };
 
+export interface ActiveSynergy {
+  id: 'suture_harmony' | 'solar_overload' | 'prism_synergy' | 'gravity_well' | 'aegis_alchemy';
+  name: string;
+  bonusLabel: string;
+  scoreMult: number;
+}
+
+const SYNERGY_FAMILIES: Array<{
+  id: ActiveSynergy['id'];
+  name: string;
+  bonusLabel: string;
+  scoreMult: number;
+  members: ReagentId[];
+}> = [
+  {
+    id: 'suture_harmony',
+    name: 'SUTURE HARMONY',
+    bonusLabel: '+35% WELD & SUTURE',
+    scoreMult: 1.35,
+    members: [
+      'reagent_tesla_filament',
+      'reagent_copper_resonance',
+      'reagent_needle_stitch',
+      'reagent_zero_point',
+      'reagent_mercury_crests',
+    ],
+  },
+  {
+    id: 'solar_overload',
+    name: 'SOLAR OVERLOAD',
+    bonusLabel: '+35% SOLAR & DEW',
+    scoreMult: 1.35,
+    members: [
+      'reagent_solar_caustic',
+      'reagent_gilded_wake',
+      'reagent_thermal_balance',
+      'reagent_volatile_dew',
+      'reagent_refraction_lens',
+    ],
+  },
+  {
+    id: 'prism_synergy',
+    name: 'PRISM SYNERGY',
+    bonusLabel: '+40% ZONE & CHAIN',
+    scoreMult: 1.4,
+    members: [
+      'reagent_bipolar_surfactant',
+      'reagent_prism_split',
+      'reagent_pearl_cascade',
+      'reagent_harmonic_echo',
+      'reagent_void_siphon',
+    ],
+  },
+  {
+    id: 'gravity_well',
+    name: 'GRAVITY WELL',
+    bonusLabel: '+35% RIM & BOSS',
+    scoreMult: 1.35,
+    members: [
+      'reagent_cryo_glycerin',
+      'reagent_magnetic_pins',
+      'reagent_catenoid_flux',
+      'reagent_obsidian_edge',
+      'reagent_quantum_rim',
+    ],
+  },
+  {
+    id: 'aegis_alchemy',
+    name: 'AEGIS ALCHEMY',
+    bonusLabel: '+30% CLUTCH & HEAL',
+    scoreMult: 1.3,
+    members: [
+      'reagent_silver_armor',
+      'reagent_amber_viscosity',
+      'reagent_meniscus_shield',
+      'reagent_capillary_surge',
+    ],
+  },
+];
+
+export function detectActiveSynergies(reagentIds: ReagentId[]): ActiveSynergy[] {
+  if (reagentIds.length < 2) return [];
+  const owned = new Set(reagentIds);
+  const active: ActiveSynergy[] = [];
+  for (const fam of SYNERGY_FAMILIES) {
+    let matches = 0;
+    for (const m of fam.members) {
+      if (owned.has(m)) matches += 1;
+    }
+    if (matches >= 2) {
+      active.push({
+        id: fam.id,
+        name: fam.name,
+        bonusLabel: fam.bonusLabel,
+        scoreMult: fam.scoreMult,
+      });
+    }
+  }
+  return active;
+}
+
+/**
+ * Returns unowned reagents that complete a Balatro-style Synergy family (currently at 1 owned member).
+ */
+export function getSynergyPartners(reagentIds: ReagentId[]): ReagentId[] {
+  if (reagentIds.length === 0) return [];
+  const owned = new Set(reagentIds);
+  const partners = new Set<ReagentId>();
+  for (const fam of SYNERGY_FAMILIES) {
+    let matches = 0;
+    for (const m of fam.members) {
+      if (owned.has(m)) matches += 1;
+    }
+    if (matches === 1) {
+      for (const m of fam.members) {
+        if (!owned.has(m)) partners.add(m);
+      }
+    }
+  }
+  return Array.from(partners);
+}
+
 export function compileReagentStats(reagentIds: ReagentId[]): CompiledPhysicsStats {
   const stats: CompiledPhysicsStats = { ...BASE_PHYSICS_STATS };
 
@@ -89,6 +211,26 @@ export function compileReagentStats(reagentIds: ReagentId[]): CompiledPhysicsSta
     if (m.zeroPointSurge) stats.zeroPointSurge = true;
   }
 
+  // Balatro-style Specimen Synergies apply genuine multiplicative mastery bonuses when 2+ complementary reagents stack!
+  const synergies = detectActiveSynergies(reagentIds);
+  for (const syn of synergies) {
+    if (syn.id === 'suture_harmony') {
+      stats.stitchRadiusBonus += 0.12;
+      stats.shredScoreMultiplier *= 1.12;
+    } else if (syn.id === 'solar_overload') {
+      stats.shredPearlRefill += 0.08;
+      stats.shredScoreMultiplier *= 1.12;
+    } else if (syn.id === 'prism_synergy') {
+      stats.shredScoreMultiplier *= 1.18;
+    } else if (syn.id === 'gravity_well') {
+      stats.bossDamageBonus += 0.22;
+      stats.rimShredRadiusBonus += 0.08;
+    } else if (syn.id === 'aegis_alchemy') {
+      stats.stitchHealAmount += 35;
+      stats.shredScoreMultiplier *= 1.1;
+    }
+  }
+
   stats.tearExpandScale = Math.max(0.32, stats.tearExpandScale);
   return stats;
 }
@@ -108,6 +250,11 @@ export function computeChamberStars(
 ): 1 | 2 | 3 {
   let stars: 1 | 2 | 3 = 1;
   if (score >= parScore * 0.85 || bestChain >= parChain) stars = 2;
-  if (score >= parScore && (bestChain >= parChain || zeroPop)) stars = 3;
+  // Require real Chain Shred mastery (never passive 1x stalling) to earn 3 full stars
+  if (score >= parScore && bestChain >= parChain) {
+    stars = 3;
+  } else if (score >= parScore * 1.35 && zeroPop && bestChain >= 2) {
+    stars = 3;
+  }
   return stars;
 }
