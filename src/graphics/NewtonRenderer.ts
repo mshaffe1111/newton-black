@@ -60,6 +60,17 @@ export interface ThermalRingState {
   inhaling: boolean;
 }
 
+export interface OnboardingGuideOverlay {
+  step: number;
+  totalSteps: number;
+  kicker: string;
+  instruction: string;
+  gestureType: 'drag' | 'watch' | 'swipe' | 'circle' | 'tap';
+  from: Vec2;
+  to: Vec2;
+  radius?: number;
+}
+
 export interface BubbleChainArc {
   x1: number;
   y1: number;
@@ -223,6 +234,8 @@ type ExtendedRenderFrameData = RenderFrameData & {
   lassoGlow?: { x: number; y: number; radius: number; strength: number } | null;
   broodEggs?: BroodEgg[];
   thermalRing?: ThermalRingState | null;
+  onboardingGuide?: OnboardingGuideOverlay | null;
+  urgentHolePos?: Vec2 | null;
 };
 
 const ACT_ID_TO_INDEX: Record<ActId, number> = {
@@ -673,6 +686,19 @@ function createRivalNibGeometry(): THREE.BufferGeometry {
   }
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  geom.computeVertexNormals();
+  return geom;
+}
+
+/** Pure BufferGeometry bold sculpted directional chevron arrowhead for 3D tutorial guides */
+function createGuideChevronGeometry(): THREE.BufferGeometry {
+  // Points along +Z in XZ plane (1.48x larger for unmistakable mobile readability)
+  const verts = new Float32Array([
+    0.0, 0.02, 0.33,   -0.24, 0.02, -0.15,   0.0, 0.02, -0.03,
+    0.0, 0.02, 0.33,    0.0, 0.02, -0.03,    0.24, 0.02, -0.15,
+  ]);
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
   geom.computeVertexNormals();
   return geom;
 }
@@ -1131,28 +1157,87 @@ const GUIDE_ARC_FRAG = /* glsl */ `
 precision highp float;
 uniform float uTime;
 uniform float uOpacity;
+uniform float uIsLoop;
 uniform vec3 uBaseColor;
 uniform vec3 uHotColor;
 varying vec2 vUv;
 void main() {
   if (uOpacity <= 0.005) discard;
   float across = abs(vUv.y * 2.0 - 1.0);
-  float edge = 1.0 - smoothstep(0.12, 1.0, across);
-  float endFade = smoothstep(0.0, 0.10, vUv.x) * smoothstep(1.0, 0.90, vUv.x);
+  float endFade = mix(smoothstep(0.0, 0.07, vUv.x) * smoothstep(1.0, 0.93, vUv.x), 1.0, uIsLoop);
 
   float head = fract(uTime * 0.62);
   float dAhead = head - vUv.x;
-  float cometTrail = smoothstep(0.48, 0.0, dAhead) * step(0.0, dAhead);
-  float cometHead = exp(-pow((vUv.x - head) / 0.048, 2.0));
+  if (uIsLoop > 0.5 && dAhead < 0.0) dAhead += 1.0;
+  float cometTrail = smoothstep(0.42, 0.0, dAhead) * step(0.0, dAhead);
+  float cometHead = exp(-pow(min(abs(vUv.x - head), 1.0 - abs(vUv.x - head)) / 0.055, 2.0));
 
-  float dashes = 0.55 + 0.45 * sin(vUv.x * 36.0 - uTime * 3.8);
-  float baseLine = 0.26 * dashes * endFade;
-  float intensity = baseLine + cometTrail * 0.65 + cometHead * 1.15;
+  // Crisp marching dashes (high contrast on both bright Act 1 and dark Act 5!)
+  float dashWave = sin(vUv.x * 44.0 - uTime * 5.2);
+  float dashMask = smoothstep(-0.18, 0.24, dashWave);
+  float bodyMask = max(dashMask, clamp(cometTrail * 0.95 + cometHead * 1.2, 0.0, 1.0));
 
-  vec3 col = mix(uBaseColor, uHotColor, clamp(cometHead * 0.92 + cometTrail * 0.35, 0.0, 1.0));
-  float a = clamp(edge * intensity * uOpacity, 0.0, 0.94);
-  if (a < 0.01) discard;
-  gl_FragColor = vec4(col, a);
+  // Outer dark obsidian contrast sleeve (2x wider than bright core)
+  float shadowBand = (1.0 - smoothstep(0.58, 0.98, across)) * (0.38 + 0.62 * bodyMask);
+  // Inner blazing saturated gold / electric-cyan core
+  float coreBand = (1.0 - smoothstep(0.18, 0.50, across)) * (0.28 + 0.72 * bodyMask);
+
+  vec3 obsidian = vec3(0.035, 0.055, 0.11);
+  vec3 brightCol = mix(uBaseColor, uHotColor, clamp(cometHead * 0.92 + cometTrail * 0.42, 0.0, 1.0));
+  vec3 col = mix(obsidian, brightCol, smoothstep(0.18, 0.62, coreBand));
+
+  float alpha = max(shadowBand * 0.84, coreBand * 0.98) * endFade * uOpacity;
+  if (alpha < 0.015) discard;
+  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.96));
+}
+`;
+
+// High-contrast dark-obsidian outlined ring for tutorial targets, tap ripples & urgent hole warning!
+const GUIDE_RING_FRAG = /* glsl */ `
+precision highp float;
+uniform vec3 uColor;
+uniform float uOpacity;
+uniform float uTime;
+varying vec2 vUv;
+void main() {
+  if (uOpacity <= 0.005) discard;
+  vec2 p = vUv * 2.0 - 1.0;
+  float r = length(p);
+  if (r > 1.0) discard;
+  float ang = atan(p.y, p.x);
+
+  // Dark obsidian under-ring hugging both inner and outer edges of the glowing ring
+  float ringDist = abs(r - 0.72);
+  float shadowRing = 1.0 - smoothstep(0.11, 0.24, ringDist);
+  float brightRing = 1.0 - smoothstep(0.035, 0.105, ringDist);
+  float shimmer = 0.86 + 0.14 * sin(ang * 6.0 - uTime * 7.0);
+
+  vec3 obsidian = vec3(0.035, 0.055, 0.11);
+  vec3 col = mix(obsidian, uColor * (1.08 * shimmer), smoothstep(0.15, 0.65, brightRing));
+  float a = max(shadowRing * 0.82, brightRing * 0.98) * uOpacity;
+  if (a < 0.015) discard;
+  gl_FragColor = vec4(col, clamp(a, 0.0, 0.96));
+}
+`;
+
+// Dark obsidian contrast collar seated beneath the gliding geodesic fingertip orb
+const GUIDE_COLLAR_FRAG = /* glsl */ `
+precision highp float;
+uniform float uOpacity;
+uniform vec3 uRimColor;
+varying vec2 vUv;
+void main() {
+  if (uOpacity <= 0.005) discard;
+  vec2 p = vUv * 2.0 - 1.0;
+  float r = length(p);
+  if (r > 1.0) discard;
+  float darkDisc = 1.0 - smoothstep(0.52, 0.98, r);
+  float rim = exp(-pow((r - 0.66) / 0.12, 2.0));
+  vec3 obsidian = vec3(0.035, 0.055, 0.11);
+  vec3 col = mix(obsidian, uRimColor, rim * 0.85);
+  float a = max(darkDisc * 0.86, rim * 0.92) * uOpacity;
+  if (a < 0.015) discard;
+  gl_FragColor = vec4(col, clamp(a, 0.0, 0.95));
 }
 `;
 
@@ -1725,16 +1810,29 @@ export class NewtonRenderer implements IRendererEngine {
   private smoothOverdrive = 0;
   private smoothZoneActive = 0;
 
-  // In-world 3D Onboarding Gesture Guide
+  // In-world 3D Onboarding Gesture Guide (5-gesture visual coach: drag / watch / swipe / circle / tap + urgent danger!)
   private guideArcMesh: THREE.Mesh | null = null;
   private guideArcMat: THREE.ShaderMaterial | null = null;
   private guideArcPositions: Float32Array | null = null;
   private guideCometRing: THREE.Mesh | null = null;
   private guideCometMat: THREE.ShaderMaterial | null = null;
+  private guideRippleRing2: THREE.Mesh | null = null;
+  private guideRippleMat2: THREE.ShaderMaterial | null = null;
+  private guideFingerOrb: THREE.Mesh | null = null;
+  private guideFingerMat: THREE.ShaderMaterial | null = null;
+  private guideFingerCollar: THREE.Mesh | null = null;
+  private guideFingerCollarMat: THREE.ShaderMaterial | null = null;
+  private guideChevronMesh: THREE.Mesh | null = null;
+  private guideChevronMat: THREE.MeshBasicMaterial | null = null;
+  private guideChevronShadow: THREE.Mesh | null = null;
+  private guideChevronShadowMat: THREE.MeshBasicMaterial | null = null;
+  private urgentHoleRing: THREE.Mesh | null = null;
+  private urgentHoleMat: THREE.ShaderMaterial | null = null;
   private guideFade = 0;
   private guideStart: Vec2 = { x: -0.52, y: -0.08 };
   private guideEnd: Vec2 = { x: 0.52, y: 0.08 };
-  private guideMode: 'curve' | 'line' | 'pulse' = 'curve';
+  private guideRadius = 0.34;
+  private guideMode: 'curve' | 'line' | 'circle' | 'pulse' = 'curve';
 
   // Shared reusable 1x1 XZ PlaneGeometry (eliminates per-enemy/dew/hazard GPU BufferGeometry leaks!)
   private unitPlaneGeom: THREE.PlaneGeometry;
@@ -2507,6 +2605,13 @@ export class NewtonRenderer implements IRendererEngine {
   }
 
   private sampleGuidePath(t: number): { ax: number; ay: number } {
+    if (this.guideMode === 'circle') {
+      const ang = t * Math.PI * 2;
+      return {
+        ax: this.guideStart.x + Math.cos(ang) * this.guideRadius,
+        ay: this.guideStart.y + Math.sin(ang) * this.guideRadius,
+      };
+    }
     if (this.guideMode === 'line') {
       return {
         ax: this.guideStart.x + (this.guideEnd.x - this.guideStart.x) * t,
@@ -2516,7 +2621,7 @@ export class NewtonRenderer implements IRendererEngine {
     // Graceful sweeping arc between guideStart and guideEnd
     const lx = this.guideStart.x + (this.guideEnd.x - this.guideStart.x) * t;
     const ly = this.guideStart.y + (this.guideEnd.y - this.guideStart.y) * t;
-    const perpOffset = Math.sin(t * Math.PI * 1.25) * 0.16;
+    const perpOffset = Math.sin(t * Math.PI * 1.25) * 0.14;
     const dx = this.guideEnd.x - this.guideStart.x;
     const dy = this.guideEnd.y - this.guideStart.y;
     const len = Math.max(0.01, Math.hypot(dx, dy));
@@ -2528,15 +2633,18 @@ export class NewtonRenderer implements IRendererEngine {
 
   private rebuildGuideArcGeometry(): void {
     if (!this.guideArcMesh || !this.guideArcPositions) return;
-    const segs = 36;
+    const segs = 48;
     const positions = this.guideArcPositions;
-    const hw = this.guideMode === 'line' ? 0.082 : 0.092;
-    const y = 0.095;
+    // 2.15x wider ribbon to hold both the dark obsidian contrast sleeve and blazing saturated inner core
+    const hw = this.guideMode === 'line' ? 0.20 : this.guideMode === 'circle' ? 0.185 : 0.215;
+    const y = 0.145;
 
     for (let i = 0; i <= segs; i++) {
       const t = i / segs;
-      const p0 = this.sampleGuidePath(Math.max(0, t - 0.01));
-      const p1 = this.sampleGuidePath(Math.min(1, t + 0.01));
+      const tPrev = this.guideMode === 'circle' ? (t + 0.99) % 1.0 : Math.max(0, t - 0.01);
+      const tNext = this.guideMode === 'circle' ? (t + 0.01) % 1.0 : Math.min(1, t + 0.01);
+      const p0 = this.sampleGuidePath(tPrev);
+      const p1 = this.sampleGuidePath(tNext);
       const dx = (p1.ax - p0.ax) * ARENA_RADIUS;
       const dz = -(p1.ay - p0.ay) * ARENA_RADIUS;
       const len = Math.max(0.001, Math.hypot(dx, dz));
@@ -2561,7 +2669,7 @@ export class NewtonRenderer implements IRendererEngine {
   }
 
   private buildOnboardingGuideArc(): void {
-    const segs = 36;
+    const segs = 48;
     const positions = new Float32Array((segs + 1) * 2 * 3);
     const uvs = new Float32Array((segs + 1) * 2 * 2);
     const indices: number[] = [];
@@ -2594,41 +2702,139 @@ export class NewtonRenderer implements IRendererEngine {
       fragmentShader: GUIDE_ARC_FRAG,
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
       side: THREE.DoubleSide,
       uniforms: {
         uTime: { value: 0 },
         uOpacity: { value: 0 },
-        uBaseColor: { value: new THREE.Color('#c8e4ff') },
+        uIsLoop: { value: 0 },
+        uBaseColor: { value: new THREE.Color('#ffe14a') },
         uHotColor: { value: new THREE.Color('#ffffff') },
       },
     });
     this.guideArcMesh = new THREE.Mesh(geom, this.guideArcMat);
     this.guideArcMesh.visible = false;
     this.guideArcMesh.frustumCulled = false;
-    this.guideArcMesh.renderOrder = 10;
+    this.guideArcMesh.renderOrder = 14;
     this.vesselPivot.add(this.guideArcMesh);
     this.rebuildGuideArcGeometry();
 
-    const cometGeom = new THREE.PlaneGeometry(0.66, 0.66);
+    const cometGeom = new THREE.PlaneGeometry(0.92, 0.92);
     cometGeom.rotateX(-Math.PI / 2);
     this.guideCometMat = new THREE.ShaderMaterial({
       vertexShader: RING_AURA_VERT,
-      fragmentShader: RING_AURA_FRAG,
+      fragmentShader: GUIDE_RING_FRAG,
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
       uniforms: {
-        uColor: { value: new THREE.Color('#e8f4ff') },
+        uColor: { value: new THREE.Color('#ffe14a') },
         uOpacity: { value: 0 },
         uTime: { value: 0 },
-        uMode: { value: 3 },
       },
     });
     this.guideCometRing = new THREE.Mesh(cometGeom, this.guideCometMat);
     this.guideCometRing.visible = false;
-    this.guideCometRing.renderOrder = 11;
+    this.guideCometRing.renderOrder = 15;
     this.vesselPivot.add(this.guideCometRing);
+
+    // Secondary concentric pulsing obsidian-outlined ripple ring for unmistakable TAP / WATCH cues
+    this.guideRippleMat2 = new THREE.ShaderMaterial({
+      vertexShader: RING_AURA_VERT,
+      fragmentShader: GUIDE_RING_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+      uniforms: {
+        uColor: { value: new THREE.Color('#1ef4ff') },
+        uOpacity: { value: 0 },
+        uTime: { value: 0 },
+      },
+    });
+    this.guideRippleRing2 = new THREE.Mesh(this.unitPlaneGeom, this.guideRippleMat2);
+    this.guideRippleRing2.visible = false;
+    this.guideRippleRing2.renderOrder = 15;
+    this.vesselPivot.add(this.guideRippleRing2);
+
+    // Dark obsidian contrast collar seated beneath the gliding geodesic fingertip orb
+    this.guideFingerCollarMat = new THREE.ShaderMaterial({
+      vertexShader: RING_AURA_VERT,
+      fragmentShader: GUIDE_COLLAR_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+      uniforms: {
+        uOpacity: { value: 0 },
+        uRimColor: { value: new THREE.Color('#ffe14a') },
+      },
+    });
+    this.guideFingerCollar = new THREE.Mesh(this.unitPlaneGeom, this.guideFingerCollarMat);
+    this.guideFingerCollar.visible = false;
+    this.guideFingerCollar.renderOrder = 15;
+    this.vesselPivot.add(this.guideFingerCollar);
+
+    // Heroic 1.44x luminous 3D geodesic fingertip orb gliding along DRAG / SWIPE / CIRCLE paths or bobbing on TAP!
+    const fingerGeom = new THREE.IcosahedronGeometry(0.165, 2);
+    this.guideFingerMat = new THREE.ShaderMaterial({
+      vertexShader: PRISM_CORE_VERT,
+      fragmentShader: PRISM_CORE_FRAG,
+      uniforms: {
+        uDeepColor: { value: new THREE.Color('#140d04') },
+        uEdgeColor: { value: new THREE.Color('#ffe44d') },
+        uTime: { value: 0 },
+        uFlare: { value: 1.0 },
+      },
+    });
+    this.guideFingerOrb = new THREE.Mesh(fingerGeom, this.guideFingerMat);
+    this.guideFingerOrb.visible = false;
+    this.guideFingerOrb.renderOrder = 17;
+    this.vesselPivot.add(this.guideFingerOrb);
+
+    // Bold 1.48x 3D directional arrowhead chevron + dark obsidian under-shadow collar
+    const chevGeom = createGuideChevronGeometry();
+    this.guideChevronShadowMat = new THREE.MeshBasicMaterial({
+      color: '#090e1c',
+      transparent: true,
+      opacity: 0.88,
+      blending: THREE.NormalBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.guideChevronShadow = new THREE.Mesh(chevGeom, this.guideChevronShadowMat);
+    this.guideChevronShadow.visible = false;
+    this.guideChevronShadow.renderOrder = 16;
+    this.vesselPivot.add(this.guideChevronShadow);
+
+    this.guideChevronMat = new THREE.MeshBasicMaterial({
+      color: '#ffe44d',
+      transparent: true,
+      opacity: 0.98,
+      blending: THREE.NormalBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.guideChevronMesh = new THREE.Mesh(chevGeom, this.guideChevronMat);
+    this.guideChevronMesh.visible = false;
+    this.guideChevronMesh.renderOrder = 17;
+    this.vesselPivot.add(this.guideChevronMesh);
+
+    // Act 1 Urgent Overgrown Hole Crimson-Gold Danger Warning Ring with dark obsidian contrast outline!
+    this.urgentHoleMat = new THREE.ShaderMaterial({
+      vertexShader: RING_AURA_VERT,
+      fragmentShader: GUIDE_RING_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+      uniforms: {
+        uColor: { value: new THREE.Color('#ff2a3c') },
+        uOpacity: { value: 0 },
+        uTime: { value: 0 },
+      },
+    });
+    this.urgentHoleRing = new THREE.Mesh(this.unitPlaneGeom, this.urgentHoleMat);
+    this.urgentHoleRing.visible = false;
+    this.urgentHoleRing.renderOrder = 15;
+    this.vesselPivot.add(this.urgentHoleRing);
   }
 
   private buildResonanceBezelRing(): void {
@@ -5723,95 +5929,205 @@ export class NewtonRenderer implements IRendererEngine {
   }
 
   private updateOnboardingGuide(data: ExtendedRenderFrameData, dt: number): void {
+    // 1. Act 1 Urgent Overgrown Hole Pulsing Crimson-Gold Danger Warning Ring (urgentHolePos)
+    if (this.urgentHoleRing && this.urgentHoleMat) {
+      const uh = data.urgentHolePos;
+      if (uh && !data.isTitleMode) {
+        const sy = this.sampleSurfaceHeight(uh.x, uh.y, data);
+        const pulse = 0.5 + 0.5 * Math.sin(data.time * 12.0);
+        this.urgentHoleRing.visible = true;
+        this.urgentHoleRing.position.set(uh.x * ARENA_RADIUS, sy + 0.11, -uh.y * ARENA_RADIUS);
+        this.urgentHoleRing.scale.setScalar(1.18 + pulse * 0.38);
+        this.urgentHoleMat.uniforms.uTime.value = data.time * 2.2;
+        this.urgentHoleMat.uniforms.uOpacity.value = 0.68 + pulse * 0.30;
+        this.urgentHoleMat.uniforms.uColor.value.set(pulse > 0.55 ? '#ff3444' : '#ffd25a');
+      } else {
+        this.urgentHoleRing.visible = false;
+      }
+    }
+
     if (!this.guideArcMesh || !this.guideArcMat || !this.guideCometRing || !this.guideCometMat) return;
 
+    const og = data.onboardingGuide;
     const step = data.onboardingStep;
-    const hasExplicitOnboarding = typeof step === 'number' && step < 4;
-    const fallbackOnboarding =
-      Boolean(data.chamber.guidedOnboarding) &&
-      !data.isTitleMode &&
-      !data.touchActive &&
-      data.holes.length === 0;
-
-    const shouldShow = !data.isTitleMode && (hasExplicitOnboarding || fallbackOnboarding);
+    const hasRichGuide = Boolean(og && !data.isTitleMode);
+    const hasLegacyGuide = !hasRichGuide && typeof step === 'number' && step < 4 && !data.isTitleMode;
+    const shouldShow = hasRichGuide || hasLegacyGuide;
     const targetFade = shouldShow ? 1 : 0;
-    this.guideFade += (targetFade - this.guideFade) * Math.min(1, dt * 7.5);
+    this.guideFade += (targetFade - this.guideFade) * Math.min(1, dt * 8.0);
 
     if (this.guideFade < 0.01) {
       this.guideArcMesh.visible = false;
       this.guideCometRing.visible = false;
+      if (this.guideRippleRing2) this.guideRippleRing2.visible = false;
+      if (this.guideFingerCollar) this.guideFingerCollar.visible = false;
+      if (this.guideFingerOrb) this.guideFingerOrb.visible = false;
+      if (this.guideChevronShadow) this.guideChevronShadow.visible = false;
+      if (this.guideChevronMesh) this.guideChevronMesh.visible = false;
       return;
     }
 
-    // Configure 3D in-world gesture cue per onboarding beat (Drag / Pop / Slash / Tap)
-    const activeStep = hasExplicitOnboarding ? step : 0;
-    if (activeStep === 0) {
-      // Beat 0: DRAG TO CARVE A TRAP
-      this.guideMode = 'curve';
-      const st = data.onboardingTarget ?? { x: -0.46, y: -0.06 };
-      const en = data.onboardingPathEnd ?? { x: 0.46, y: 0.08 };
-      if (
-        Math.hypot(st.x - this.guideStart.x, st.y - this.guideStart.y) > 0.01 ||
-        Math.hypot(en.x - this.guideEnd.x, en.y - this.guideEnd.y) > 0.01
-      ) {
-        this.guideStart = { ...st };
-        this.guideEnd = { ...en };
+    // Resolve normalized gestureType + anchor coordinates from rich OnboardingGuideOverlay (or legacy fallback)
+    const gestureType: 'drag' | 'watch' | 'swipe' | 'circle' | 'tap' = og
+      ? og.gestureType
+      : step === 0
+        ? 'drag'
+        : step === 1
+          ? 'watch'
+          : step === 2
+            ? 'swipe'
+            : 'tap';
+    const fromPt = og ? og.from : (data.onboardingTarget ?? { x: -0.44, y: -0.06 });
+    const toPt = og ? og.to : (data.onboardingPathEnd ?? { x: 0.44, y: 0.08 });
+    const circleRad = Math.max(0.18, Math.min(0.58, og?.radius ?? 0.34));
+
+    if (gestureType === 'drag' || gestureType === 'swipe' || gestureType === 'circle') {
+      const nextMode: 'curve' | 'line' | 'circle' =
+        gestureType === 'circle' ? 'circle' : gestureType === 'swipe' ? 'line' : 'curve';
+      const needsRebuild =
+        this.guideMode !== nextMode ||
+        Math.hypot(fromPt.x - this.guideStart.x, fromPt.y - this.guideStart.y) > 0.008 ||
+        Math.hypot(toPt.x - this.guideEnd.x, toPt.y - this.guideEnd.y) > 0.008 ||
+        Math.abs(circleRad - this.guideRadius) > 0.008;
+      if (needsRebuild) {
+        this.guideMode = nextMode;
+        this.guideStart = { x: fromPt.x, y: fromPt.y };
+        this.guideEnd = { x: toPt.x, y: toPt.y };
+        this.guideRadius = circleRad;
         this.rebuildGuideArcGeometry();
       }
-      this.guideArcMesh.visible = true;
-      this.guideCometRing.visible = true;
-      this.guideArcMat.uniforms.uBaseColor.value.set('#b8dcff');
-      this.guideArcMat.uniforms.uHotColor.value.set('#ffffff');
-      this.guideCometMat.uniforms.uColor.value.set('#e8f4ff');
-      this.guideArcMat.uniforms.uTime.value = data.time;
-      this.guideArcMat.uniforms.uOpacity.value = this.guideFade * 0.90;
 
-      const headT = (data.time * 0.62) % 1.0;
-      const headPt = this.sampleGuidePath(headT);
-      const sy = this.sampleSurfaceHeight(headPt.ax, headPt.ay, data);
-      this.guideCometRing.position.set(headPt.ax * ARENA_RADIUS, sy + 0.095, -headPt.ay * ARENA_RADIUS);
-      this.guideCometRing.scale.setScalar(0.84 + 0.20 * Math.sin(data.time * 6.5));
-      this.guideCometMat.uniforms.uTime.value = data.time;
-      this.guideCometMat.uniforms.uOpacity.value = this.guideFade * (0.48 + 0.52 * Math.sin(headT * Math.PI));
-    } else if (activeStep === 2) {
-      // Beat 2: SLASH ACROSS THE HOLE — crisp straight bright slash line across the hole!
-      this.guideMode = 'line';
-      const hole = data.holes[0];
-      const st = data.onboardingTarget ?? (hole ? { x: hole.x - 0.42, y: hole.y - 0.24 } : { x: -0.42, y: -0.24 });
-      const en = data.onboardingPathEnd ?? (hole ? { x: hole.x + 0.42, y: hole.y + 0.24 } : { x: 0.42, y: 0.24 });
-      this.guideStart = { ...st };
-      this.guideEnd = { ...en };
-      this.rebuildGuideArcGeometry();
+      const isSwipe = gestureType === 'swipe';
+      const isCircle = gestureType === 'circle';
+      // Saturated high-contrast electric-gold & electric-cyan (pops over bright Act 1 sunlight!)
+      const baseHex = isSwipe ? '#1ef4ff' : isCircle ? '#ffd43b' : '#ffe14a';
+      const hotHex = isSwipe ? '#d8ffff' : '#fff8c4';
 
       this.guideArcMesh.visible = true;
       this.guideCometRing.visible = true;
-      this.guideArcMat.uniforms.uBaseColor.value.set('#74eeff');
-      this.guideArcMat.uniforms.uHotColor.value.set('#fff2cc');
-      this.guideCometMat.uniforms.uColor.value.set('#9cf6ff');
-      this.guideArcMat.uniforms.uTime.value = data.time * 1.35;
-      this.guideArcMat.uniforms.uOpacity.value = this.guideFade * 0.96;
+      if (this.guideRippleRing2) this.guideRippleRing2.visible = false;
 
-      const headT = (data.time * 0.84) % 1.0;
+      this.guideArcMat.uniforms.uBaseColor.value.set(baseHex);
+      this.guideArcMat.uniforms.uHotColor.value.set(hotHex);
+      this.guideArcMat.uniforms.uIsLoop.value = isCircle ? 1.0 : 0.0;
+      this.guideArcMat.uniforms.uTime.value = data.time * (isSwipe ? 1.65 : isCircle ? 1.05 : 1.0);
+      this.guideArcMat.uniforms.uOpacity.value = this.guideFade;
+
+      const speed = isSwipe ? 1.18 : isCircle ? 0.44 : 0.60;
+      const headT = (data.time * speed) % 1.0;
       const headPt = this.sampleGuidePath(headT);
+      const aheadT = isCircle ? (headT + 0.04) % 1.0 : Math.min(1.0, headT + 0.04);
+      const aheadPt = this.sampleGuidePath(aheadT);
       const sy = this.sampleSurfaceHeight(headPt.ax, headPt.ay, data);
-      this.guideCometRing.position.set(headPt.ax * ARENA_RADIUS, sy + 0.10, -headPt.ay * ARENA_RADIUS);
-      this.guideCometRing.scale.setScalar(0.76 + 0.22 * Math.sin(data.time * 9.0));
+      const wx = headPt.ax * ARENA_RADIUS;
+      const wz = -headPt.ay * ARENA_RADIUS;
+      const fadeEnv = isCircle ? 1.0 : 0.58 + 0.42 * Math.sin(headT * Math.PI);
+
+      this.guideCometRing.position.set(wx, sy + 0.16, wz);
+      this.guideCometRing.scale.setScalar(0.92 + 0.20 * Math.sin(data.time * 7.5));
+      this.guideCometMat.uniforms.uColor.value.set(baseHex);
       this.guideCometMat.uniforms.uTime.value = data.time;
-      this.guideCometMat.uniforms.uOpacity.value = this.guideFade * (0.55 + 0.45 * Math.sin(headT * Math.PI));
+      this.guideCometMat.uniforms.uOpacity.value = this.guideFade * fadeEnv;
+
+      if (this.guideFingerCollar && this.guideFingerCollarMat) {
+        this.guideFingerCollar.visible = true;
+        this.guideFingerCollar.position.set(wx, sy + 0.165, wz);
+        this.guideFingerCollar.scale.setScalar(0.62 + 0.08 * Math.sin(data.time * 9.0));
+        this.guideFingerCollarMat.uniforms.uOpacity.value = this.guideFade * fadeEnv;
+        this.guideFingerCollarMat.uniforms.uRimColor.value.set(baseHex);
+      }
+      if (this.guideFingerOrb && this.guideFingerMat) {
+        this.guideFingerOrb.visible = true;
+        this.guideFingerOrb.position.set(wx, sy + 0.30 + Math.sin(data.time * 8.0) * 0.035, wz);
+        this.guideFingerOrb.scale.setScalar(1.0 + 0.14 * Math.sin(data.time * 9.0));
+        this.guideFingerMat.uniforms.uTime.value = data.time;
+        this.guideFingerMat.uniforms.uEdgeColor.value.set(baseHex);
+      }
+      if (this.guideChevronMesh && this.guideChevronMat) {
+        const dirX = (aheadPt.ax - headPt.ax) * ARENA_RADIUS;
+        const dirZ = -(aheadPt.ay - headPt.ay) * ARENA_RADIUS;
+        const dirLen = Math.max(0.001, Math.hypot(dirX, dirZ));
+        const cx = wx + (dirX / dirLen) * 0.38;
+        const cz = wz + (dirZ / dirLen) * 0.38;
+        const rotY = Math.atan2(dirX, dirZ);
+        const chevScale = isSwipe ? 1.38 : 1.18;
+
+        this.guideChevronMesh.visible = true;
+        this.guideChevronMesh.position.set(cx, sy + 0.21, cz);
+        this.guideChevronMesh.rotation.y = rotY;
+        this.guideChevronMesh.scale.setScalar(chevScale);
+        this.guideChevronMat.color.set(baseHex);
+        this.guideChevronMat.opacity = this.guideFade * fadeEnv * 0.98;
+
+        if (this.guideChevronShadow && this.guideChevronShadowMat) {
+          this.guideChevronShadow.visible = true;
+          this.guideChevronShadow.position.set(cx, sy + 0.185, cz);
+          this.guideChevronShadow.rotation.y = rotY;
+          this.guideChevronShadow.scale.setScalar(chevScale * 1.34);
+          this.guideChevronShadowMat.opacity = this.guideFade * fadeEnv * 0.88;
+        }
+      }
     } else {
-      // Beat 1 (LET IT POP) & Beat 3 (TAP FOR SHOCKWAVE): clean pulsing optical beacon ring at target
+      // 'watch' (Step 2) or 'tap' (Step 4b floating bubble / Step 5 Blast Orb)
       this.guideMode = 'pulse';
       this.guideArcMesh.visible = false;
       this.guideCometRing.visible = true;
-      const tgt = data.onboardingTarget ?? { x: 0, y: 0 };
-      const sy = this.sampleSurfaceHeight(tgt.x, tgt.y, data);
-      const wavePhase = (data.time * (activeStep === 3 ? 1.45 : 1.1)) % 1.0;
-      this.guideCometRing.position.set(tgt.x * ARENA_RADIUS, sy + 0.095, -tgt.y * ARENA_RADIUS);
-      this.guideCometRing.scale.setScalar(activeStep === 3 ? 0.65 + wavePhase * 1.45 : 0.95 + 0.24 * Math.sin(data.time * 6.0));
-      this.guideCometMat.uniforms.uColor.value.set(activeStep === 3 ? '#d8a8ff' : '#f2d9a0');
+      if (this.guideChevronShadow) this.guideChevronShadow.visible = false;
+      if (this.guideChevronMesh) this.guideChevronMesh.visible = false;
+
+      const isTap = gestureType === 'tap';
+      const sy = this.sampleSurfaceHeight(fromPt.x, fromPt.y, data);
+      // If tapping a hovering 3D soap bubble, elevate target rings right onto the bubble!
+      let targetY = sy + 0.16;
+      if (isTap && data.bubbles && data.bubbles.length > 0) {
+        for (const b of data.bubbles) {
+          if (Math.hypot(b.x - fromPt.x, b.y - fromPt.y) < 0.35) {
+            targetY = sy + b.altitude + Math.max(0.28, b.radius * ARENA_RADIUS) * 0.78;
+            break;
+          }
+        }
+      }
+      const wx = fromPt.x * ARENA_RADIUS;
+      const wz = -fromPt.y * ARENA_RADIUS;
+      const waveA = (data.time * (isTap ? 1.45 : 1.05)) % 1.0;
+      const waveB = (waveA + 0.5) % 1.0;
+      const ringHex = isTap ? '#1ef4ff' : '#ffd43b';
+
+      this.guideCometRing.position.set(wx, targetY, wz);
+      this.guideCometRing.scale.setScalar(isTap ? 0.65 + waveA * 1.65 : 1.05 + 0.28 * Math.sin(data.time * 6.0));
+      this.guideCometMat.uniforms.uColor.value.set(ringHex);
       this.guideCometMat.uniforms.uTime.value = data.time;
-      this.guideCometMat.uniforms.uOpacity.value =
-        this.guideFade * (activeStep === 3 ? (1.0 - wavePhase) * 0.95 : 0.72);
+      this.guideCometMat.uniforms.uOpacity.value = this.guideFade * (isTap ? (1.0 - waveA) * 0.98 : 0.92);
+
+      if (this.guideRippleRing2 && this.guideRippleMat2) {
+        this.guideRippleRing2.visible = isTap;
+        if (isTap) {
+          this.guideRippleRing2.position.set(wx, targetY + 0.015, wz);
+          this.guideRippleRing2.scale.setScalar(0.55 + waveB * 1.48);
+          this.guideRippleMat2.uniforms.uColor.value.set('#ffe14a');
+          this.guideRippleMat2.uniforms.uTime.value = data.time;
+          this.guideRippleMat2.uniforms.uOpacity.value = this.guideFade * (1.0 - waveB) * 0.95;
+        }
+      }
+      if (this.guideFingerCollar && this.guideFingerCollarMat) {
+        this.guideFingerCollar.visible = isTap;
+        if (isTap) {
+          this.guideFingerCollar.position.set(wx, targetY + 0.02, wz);
+          this.guideFingerCollar.scale.setScalar(0.66);
+          this.guideFingerCollarMat.uniforms.uOpacity.value = this.guideFade;
+          this.guideFingerCollarMat.uniforms.uRimColor.value.set('#1ef4ff');
+        }
+      }
+      if (this.guideFingerOrb && this.guideFingerMat) {
+        this.guideFingerOrb.visible = isTap;
+        if (isTap) {
+          const tapBounce = Math.abs(Math.sin(data.time * 5.2)) * 0.28;
+          this.guideFingerOrb.position.set(wx, targetY + 0.18 + tapBounce, wz);
+          this.guideFingerOrb.scale.setScalar(1.08 - tapBounce * 0.42);
+          this.guideFingerMat.uniforms.uTime.value = data.time;
+          this.guideFingerMat.uniforms.uEdgeColor.value.set('#1ef4ff');
+        }
+      }
     }
   }
 
@@ -6073,6 +6389,14 @@ export class NewtonRenderer implements IRendererEngine {
     if (this.guideArcMat) this.guideArcMat.dispose();
     if (this.guideCometRing) this.guideCometRing.geometry.dispose();
     if (this.guideCometMat) this.guideCometMat.dispose();
+    if (this.guideRippleMat2) this.guideRippleMat2.dispose();
+    if (this.guideFingerCollarMat) this.guideFingerCollarMat.dispose();
+    if (this.guideFingerOrb) this.guideFingerOrb.geometry.dispose();
+    if (this.guideFingerMat) this.guideFingerMat.dispose();
+    if (this.guideChevronMesh) this.guideChevronMesh.geometry.dispose();
+    if (this.guideChevronShadowMat) this.guideChevronShadowMat.dispose();
+    if (this.guideChevronMat) this.guideChevronMat.dispose();
+    if (this.urgentHoleMat) this.urgentHoleMat.dispose();
     if (this.resonanceRingMesh) this.resonanceRingMesh.geometry.dispose();
     if (this.resonanceRingMat) this.resonanceRingMat.dispose();
     if (this.membraneMesh) this.membraneMesh.geometry.dispose();

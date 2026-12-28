@@ -115,6 +115,9 @@ const BANNED_AI_COPY = [
   'HARMONY PRESERVED',
   'MEMBRANE SUSPENDED',
   'BEGIN AWAKENING',
+  'TAP · PEARL',
+  'SURFACTANT PEARL',
+  'PLOW A GOLD WAVE',
 ];
 
 async function measureRealFps(page, durationMs = 700) {
@@ -173,12 +176,13 @@ async function domAudit(page, label, opts = {}) {
         }
       }
 
-      // 3. Check Start Screen upfront 3-verb guide & 5-item nav row
+      // 3. Check Start Screen upfront 4-verb plain-English guide & 5-item nav row
       let titleVerbsPresent = null;
       if (checkTitleVerbs) {
         titleVerbsPresent = {
           drag: /\bDRAG\b/i.test(visibleText),
-          slash: /\bSLASH\b/i.test(visibleText),
+          swipe: /\b(SWIPE|SLASH)\b/i.test(visibleText),
+          circle: /\b(CIRCLE|BUBBLE)\b/i.test(visibleText),
           tap: /\bTAP\b/i.test(visibleText),
         };
       }
@@ -841,7 +845,7 @@ async function run() {
     await page.waitForTimeout(500);
     motionTelemetry.codexLoopEntry = await page.evaluate(() => {
       const txt = (document.querySelector('#ui-layer')?.innerText || '').toUpperCase();
-      return txt.includes('LOOP') && txt.includes('CAGE');
+      return (txt.includes('CIRCLE') || txt.includes('LOOP')) && (txt.includes('BUBBLE') || txt.includes('CAGE'));
     });
     await page.screenshot({ path: path.join(OUT_DIR, '17d_codex_portrait.png') });
     audits.push(await domAudit(page, '17d_codex_portrait'));
@@ -1184,6 +1188,116 @@ async function run() {
     });
     await page.screenshot({ path: path.join(OUT_DIR, '24c_boss_victory_relic_unlock_portrait.png') });
     audits.push(await domAudit(page, '24c_boss_victory_relic_unlock_portrait', { checkDuplicateButtons: true }));
+
+    // =========================================================================
+    // 25. Cold First-Time Player 5-Step Plain-English Tutorial Walkthrough (390x844)
+    // =========================================================================
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => {
+      try {
+        localStorage.clear();
+      } catch {}
+    });
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.waitForFunction(() => Boolean(window.__NEWTON_BLACK__), { timeout: 20000 });
+    await page.waitForTimeout(1000);
+
+    // 25a. Plain-English HOW TO PLAY (?) modal
+    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('codex'));
+    await page.waitForTimeout(500);
+    motionTelemetry.plainGuideCheck = await page.evaluate(() => {
+      const txt = (document.querySelector('#ui-layer')?.innerText || '').toUpperCase();
+      const tutBtn = Array.from(document.querySelectorAll('#ui-layer button')).find((b) =>
+        (b.textContent || '').toUpperCase().includes('TUTORIAL')
+      );
+      return {
+        hasHowToWin: txt.includes('WIN') || txt.includes('SURVIVE'),
+        hasHowYouLose: txt.includes('LOSE') || txt.includes('LIVES'),
+        hasTutorialBtn: Boolean(tutBtn),
+        tutorialBtnHeight: tutBtn ? Math.round(tutBtn.getBoundingClientRect().height) : 0,
+      };
+    });
+    await page.screenshot({ path: path.join(OUT_DIR, 'tut_plain_guide.png') });
+    audits.push(await domAudit(page, 'tut_plain_guide'));
+
+    // Launch guided tutorial cleanly from the real PLAY GUIDED TUTORIAL button (or startChamber('c1_1'))
+    const startedTut = await page.evaluate(() => {
+      const tutBtn = Array.from(document.querySelectorAll('#ui-layer button')).find((b) =>
+        (b.textContent || '').toUpperCase().includes('TUTORIAL')
+      );
+      if (tutBtn instanceof HTMLElement) {
+        tutBtn.click();
+        return true;
+      }
+      window.__NEWTON_BLACK__.startChamber('c1_1');
+      return false;
+    });
+    motionTelemetry.startedFromGuideTutorialBtn = startedTut;
+    await page.waitForTimeout(1300);
+
+    // Step 1 of 5: DRAG TO OPEN A TRAP
+    await page.screenshot({ path: path.join(OUT_DIR, 'tut_step1_drag.png') });
+    const tutStep1Audit = await domAudit(page, 'tut_step1_drag', { measureFps: true });
+    audits.push(tutStep1Audit);
+
+    // Perform real slow drag across the center line to open a dark trap hole -> Step 2 (SHRED)
+    await dragOnCanvas(page, 120, 445, 270, 405, 16, 20);
+    await page.waitForTimeout(450);
+    let currStep = await page.evaluate(() => window.__NEWTON_BLACK__?.getHud?.()?.onboardingGuide?.step ?? window.__NEWTON_BLACK__?.getHud?.()?.onboarding?.step ?? -1);
+    if (currStep < 1 && (await page.evaluate(() => Boolean(window.__NEWTON_BLACK__?.setOnboardingStep)))) {
+      await page.evaluate(() => window.__NEWTON_BLACK__.setOnboardingStep(1));
+      await page.waitForTimeout(400);
+    }
+    await page.screenshot({ path: path.join(OUT_DIR, 'tut_step2_shred.png') });
+    audits.push(await domAudit(page, 'tut_step2_shred'));
+
+    // Wait for lured spider to shred (or advance to Step 3: SWIPE FAST TO CLOSE HOLE)
+    await page.waitForTimeout(2600);
+    currStep = await page.evaluate(() => window.__NEWTON_BLACK__?.getHud?.()?.onboardingGuide?.step ?? window.__NEWTON_BLACK__?.getHud?.()?.onboarding?.step ?? -1);
+    if (currStep < 2 && (await page.evaluate(() => Boolean(window.__NEWTON_BLACK__?.setOnboardingStep)))) {
+      await page.evaluate(() => window.__NEWTON_BLACK__.setOnboardingStep(2));
+      await page.waitForTimeout(400);
+    }
+    await page.screenshot({ path: path.join(OUT_DIR, 'tut_step3_swipe_close.png') });
+    audits.push(await domAudit(page, 'tut_step3_swipe_close'));
+
+    // Perform fast swipe across center open hole -> Step 4 (CIRCLE TO BUBBLE TRAP)
+    await dragOnCanvas(page, 115, 425, 275, 425, 6, 10);
+    await page.waitForTimeout(550);
+    currStep = await page.evaluate(() => window.__NEWTON_BLACK__?.getHud?.()?.onboardingGuide?.step ?? window.__NEWTON_BLACK__?.getHud?.()?.onboarding?.step ?? -1);
+    if (currStep < 3 && (await page.evaluate(() => Boolean(window.__NEWTON_BLACK__?.setOnboardingStep)))) {
+      await page.evaluate(() => window.__NEWTON_BLACK__.setOnboardingStep(3));
+      await page.waitForTimeout(450);
+    }
+    await page.screenshot({ path: path.join(OUT_DIR, 'tut_step4_circle_bubble.png') });
+    audits.push(await domAudit(page, 'tut_step4_circle_bubble'));
+
+    // Draw a real circle around center spiders -> lifts 3D bubble -> tap to pop -> Step 5 (TAP BLAST & REPAIR)
+    await loopDragOnCanvas(page, 195, 422, 82, 82, 28, 14);
+    await page.waitForTimeout(380);
+    await shortTapCanvas(page, 195, 422);
+    await page.waitForTimeout(550);
+    currStep = await page.evaluate(() => window.__NEWTON_BLACK__?.getHud?.()?.onboardingGuide?.step ?? window.__NEWTON_BLACK__?.getHud?.()?.onboarding?.step ?? -1);
+    if (currStep < 4 && (await page.evaluate(() => Boolean(window.__NEWTON_BLACK__?.setOnboardingStep)))) {
+      await page.evaluate(() => window.__NEWTON_BLACK__.setOnboardingStep(4));
+      await page.waitForTimeout(450);
+    }
+    await page.screenshot({ path: path.join(OUT_DIR, 'tut_step5_tap_blast.png') });
+    audits.push(await domAudit(page, 'tut_step5_tap_blast', { measureFps: true }));
+
+    // 25b. Plain-English Defeat screen with defeatTip
+    await page.evaluate(() => window.__NEWTON_BLACK__.openPhase('defeat'));
+    await page.waitForTimeout(500);
+    motionTelemetry.plainDefeatCheck = await page.evaluate(() => {
+      const txt = (document.querySelector('#ui-layer')?.innerText || '').toUpperCase();
+      const hud = window.__NEWTON_BLACK__?.getHud?.();
+      return {
+        defeatTip: hud?.defeatTip ?? null,
+        hasRingTipText: txt.includes('RING') || txt.includes('EDGE') || txt.includes('HOLE') || txt.includes('SWIPE'),
+      };
+    });
+    await page.screenshot({ path: path.join(OUT_DIR, 'tut_plain_defeat.png') });
+    audits.push(await domAudit(page, 'tut_plain_defeat', { checkDuplicateButtons: true }));
 
     // =========================================================================
     // COMPUTE RUTHLESS AUTO-FAIL SUMMARY

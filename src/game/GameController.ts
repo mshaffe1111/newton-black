@@ -70,7 +70,18 @@ import {
   setSaveQualityPreference,
 } from '../sim/saveStore';
 
-const LOCAL_BUILD_ID = 'nb-20261227-003';
+const LOCAL_BUILD_ID = 'nb-20261227-004';
+
+export interface OnboardingGuideOverlay {
+  step: number;        // 0..4
+  totalSteps: number;  // 5
+  kicker: string;
+  instruction: string;
+  gestureType: 'drag' | 'watch' | 'swipe' | 'circle' | 'tap';
+  from: Vec2;
+  to: Vec2;
+  radius?: number;
+}
 
 export type EcologyRole = 'manta' | 'weaver' | 'mimic';
 
@@ -152,6 +163,8 @@ export interface GameplayRenderFrameData extends RenderFrameData {
   vistaPulse?: number;
   broodEggs?: BroodEggSac[];
   thermalRing?: ThermalRingState | null;
+  onboardingGuide?: OnboardingGuideOverlay | null;
+  urgentHolePos?: Vec2 | null;
 }
 
 export interface GameplayHudSnapshot extends HudSnapshot {
@@ -182,6 +195,8 @@ export interface GameplayHudSnapshot extends HudSnapshot {
   liveStars?: number;
   nextStarScore?: number | null;
   newlyUnlockedRelicBoss?: number | null;
+  onboardingGuide?: OnboardingGuideOverlay | null;
+  defeatTip?: string;
 }
 
 interface ZoneCascadeEvent {
@@ -454,6 +469,8 @@ export class GameController implements IGameController {
   private onboardingDragDist = 0;
   private onboardingPulseTimer = 0;
   private onboardingGuidePhase = 0;
+  private onboardingStepTimer = 0;
+  private defeatTip = '';
 
   // One-thumb pointer state
   private pointerDown = false;
@@ -830,6 +847,8 @@ export class GameController implements IGameController {
           ? computeLiveStarProgress(this.score, this.chamber.parScore).nextStarScore
           : null,
       newlyUnlockedRelicBoss: this.phase === 'victory' ? this.newlyUnlockedRelicBoss : null,
+      onboardingGuide: this.getOnboardingGuideOverlay(),
+      defeatTip: this.phase === 'defeat' && this.defeatTip ? this.defeatTip : undefined,
     };
   }
 
@@ -1104,6 +1123,7 @@ export class GameController implements IGameController {
     this.thermalQuenchCooldown = 0;
     this.liveStarsEarned = 0;
     this.newlyUnlockedRelicBoss = null;
+    this.defeatTip = '';
     this.gateAngle = 0;
     this.catenoidBreath = 0;
     this.vistaPulseTimer = 2.0;
@@ -1216,17 +1236,18 @@ export class GameController implements IGameController {
       }
     }
 
-    // Setup Impossible-to-Miss 4-Beat "First Touch" Interactive Onboarding on c1_1
+    // Setup 5-Step Stress-Free Plain-English Hands-On Coach on Act 1-1 ("First Touch")
     if (this.mode === 'campaign' && chamber.guidedOnboarding && !this.save.onboardingCompleted) {
       this.onboardingDragDist = 0;
       this.onboardingPulseTimer = 0.05;
       this.onboardingGuidePhase = 0;
+      this.onboardingStepTimer = 0;
       this.onboarding = {
         active: true,
         step: 0,
         stepProgress: 0,
-        promptTitle: '1/4  DRAG TO CARVE A TRAP',
-        promptHint: 'Slide across the glowing path to open a black pocket.',
+        promptTitle: 'STEP 1 OF 5 · OPEN A TRAP',
+        promptHint: 'Drag slowly across the glowing line to open a dark trap hole.',
       };
     } else {
       this.onboarding = {
@@ -1245,11 +1266,10 @@ export class GameController implements IGameController {
     this.setActAmbienceAudio(this.act.number);
     this.phase = 'playing';
 
-    // Seed immediate engagement: crisp Dew + tactical opening predator pack on non-onboarding chambers
+    // Seed immediate engagement: calm lone spider on Step 0 of Tutorial, or predator pack on live chambers
     if (this.onboarding.active) {
-      this.spawnDewAt(0.32, 0.02);
-      // Immediate welcoming target ring right at Beat 0 start
-      this.spawnPulse(-0.3, 0.02, 0.24, '#ffe184', 0.9);
+      this.spawnEnemyAt('capillary_spider', 0.08, 0.12);
+      this.spawnPulse(-0.34, -0.02, 0.24, '#ffe184', 0.9);
     } else {
       this.spawnDewAt(0.18, 0.14);
       this.spawnDewAt(-0.22, -0.16);
@@ -1761,6 +1781,21 @@ export class GameController implements IGameController {
     this.notifyUI();
   }
 
+  /**
+   * Immediately launches the 5-Step Plain-English Hands-On Tutorial on Act 1-1 ("First Touch").
+   */
+  startGuidedTutorial(): void {
+    this.audio.unlock();
+    this.audio.playSfx('sfx_ui_blade');
+    this.save = { ...this.save, onboardingCompleted: false };
+    persistSaveData(this.save);
+    this.startCampaignChamber('c1_1');
+  }
+
+  startTutorial(): void {
+    this.startGuidedTutorial();
+  }
+
   advanceFromVictory(): void {
     this.audio.playSfx('sfx_ui_blade');
     if (this.mode === 'endless') {
@@ -2059,8 +2094,9 @@ export class GameController implements IGameController {
       }
     }
 
-    // Check 3D BUBBLE-LASSO closure when curving a loop around >= 1 enemy!
-    if (!this.onboarding.active && !this.dragDidStitch && this.tryCloseBubbleLasso()) {
+    // Check 3D BUBBLE-LASSO closure when curving a loop around >= 1 enemy (also live on Tutorial Step 3!)
+    const canBubbleLassoNow = !this.onboarding.active || this.onboarding.step === 3;
+    if (canBubbleLassoNow && !this.dragDidStitch && this.tryCloseBubbleLasso()) {
       const localNmLoop = this.fluid.sampleThicknessNm(pos.x, pos.y);
       this.audio.setDragHum(true, clamp(dist * 18, 0.14, 0.85), localNmLoop);
       return;
@@ -2068,9 +2104,10 @@ export class GameController implements IGameController {
 
     // Gesture clarity: fast flicks (SLASH) or strokes that just stitched NEVER drain film or spawn holes!
     const isOnboardingDragBeat = this.onboarding.active && this.onboarding.step === 0;
+    const isOnboardingBubbleBeat = this.onboarding.active && this.onboarding.step === 3;
     const isFastSlash =
       !isOnboardingDragBeat &&
-      (this.dragDidStitch || (elapsedSinceDownMs < 240 && instantSpeed > 1.85));
+      (this.dragDidStitch || isOnboardingBubbleBeat || (elapsedSinceDownMs < 240 && instantSpeed > 1.85));
 
     // 2. Apply Hydrophobic Stylus stroke: plow Gold/Magenta crest ahead + drain Silver->Black wake ONLY on deliberate drags
     const thermalBoost = this.stats.thermalShield && this.isNearFeatureKind(pos.x, pos.y, 'molten_vent', 1.3) ? 1.35 : 1.0;
@@ -2153,7 +2190,7 @@ export class GameController implements IGameController {
         if (carved) {
           this.spawnPulse(pocketX, pocketY, 0.26, '#e2f1ff', 0.85);
           this.renderer.spawnBurstParticles(pocketX, pocketY, '#ffffff', 16);
-          this.spawnCallout(pocketX, pocketY + 0.1, 'TRAP CARVED!', '#e2f1ff', 1.08);
+          this.spawnCallout(pocketX, pocketY + 0.1, 'TRAP OPEN!', '#e2f1ff', 1.08);
         }
         this.advanceOnboarding(1);
       }
@@ -2205,9 +2242,9 @@ export class GameController implements IGameController {
     if (this.phase !== 'playing') return;
 
     const elapsedMs = performance.now() - this.pointerDownTime;
-    const tapTravelMax = this.onboarding.active && this.onboarding.step === 3 ? 0.14 : 0.115;
-    const tapTimeMax = this.onboarding.active && this.onboarding.step === 3 ? 340 : 290;
-    // SHORT TAP: Check hovering 3D Soap Bubble Cage FIRST (before Pearl tap!)
+    const tapTravelMax = this.onboarding.active && (this.onboarding.step === 3 || this.onboarding.step === 4) ? 0.14 : 0.115;
+    const tapTimeMax = this.onboarding.active && (this.onboarding.step === 3 || this.onboarding.step === 4) ? 340 : 290;
+    // SHORT TAP: Check hovering 3D Soap Bubble Cage FIRST (before Blast Orb tap!)
     if (elapsedMs < tapTimeMax && this.pointerTravel < tapTravelMax && !this.dragDidStitch) {
       if (this.tryTapBubble(this.pointerDownPos.x, this.pointerDownPos.y)) {
         return;
@@ -2226,12 +2263,12 @@ export class GameController implements IGameController {
         return;
       }
       if (this.onboarding.active && this.onboarding.step === 0) {
-        this.spawnCallout(0, 0.16, 'DRAG TO CARVE!', '#ffe184', 1.02);
+        this.spawnCallout(0, 0.16, 'DRAG TO OPEN TRAP!', '#ffe184', 1.02);
         this.onboardingPulseTimer = 0.05;
         return;
       }
       if (this.onboarding.active && this.onboarding.step === 1) {
-        this.spawnCallout(0, 0.16, 'WATCH IT POP!', '#e2f1ff', 1.0);
+        this.spawnCallout(0, 0.16, 'WATCH IT SHRED!', '#e2f1ff', 1.0);
         this.onboardingPulseTimer = 0.05;
         return;
       }
@@ -2240,9 +2277,14 @@ export class GameController implements IGameController {
         this.onboardingPulseTimer = 0.05;
         return;
       }
+      if (this.onboarding.active && this.onboarding.step === 3) {
+        this.spawnCallout(0, 0.16, this.bubbles.length > 0 ? 'TAP THE BUBBLE!' : 'DRAW A CIRCLE!', '#7df9ff', 1.04);
+        this.onboardingPulseTimer = 0.05;
+        return;
+      }
       this.fireSurfactantPearl(this.pointerDownPos.x, this.pointerDownPos.y);
-    } else if (this.onboarding.active && this.onboarding.step === 3 && this.pointerTravel >= tapTravelMax) {
-      this.spawnCallout(0, 0.16, 'TAP ONCE!', '#ff8fe8', 1.04);
+    } else if (this.onboarding.active && this.onboarding.step === 4 && this.pointerTravel >= tapTravelMax) {
+      this.spawnCallout(0, 0.16, 'TAP ONCE TO BLAST!', '#ff8fe8', 1.04);
       this.onboardingPulseTimer = 0.05;
     }
   }
@@ -2252,7 +2294,12 @@ export class GameController implements IGameController {
   private tryCloseBubbleLasso(): boolean {
     const maxBubbles = this.isZenMode ? 6 : 4;
     if (this.bubbles.length >= maxBubbles) return false;
-    const loop = detectClosedLassoLoop(this.dragTrail, 0.28, 0.045);
+    const isTutorialBubble = this.onboarding.active && this.onboarding.step === 3;
+    const loop = detectClosedLassoLoop(
+      this.dragTrail,
+      isTutorialBubble ? 0.36 : 0.28,
+      isTutorialBubble ? 0.032 : 0.045
+    );
     if (!loop) return false;
 
     const trappedIds: number[] = [];
@@ -2336,7 +2383,11 @@ export class GameController implements IGameController {
     this.haptic(12);
 
     if (!this.isZenMode && trappedEnemyIds.length > 0) {
-      this.spawnCallout(cx, cy + 0.12, `CAGED ×${trappedEnemyIds.length}!`, '#7df9ff', 1.06);
+      const liftLabel =
+        this.onboarding.active && this.onboarding.step === 3
+          ? 'BUBBLE LIFTED!'
+          : `CAGED ×${trappedEnemyIds.length}!`;
+      this.spawnCallout(cx, cy + 0.12, liftLabel, '#7df9ff', 1.06);
     }
     this.hudDirty = true;
     return bubble;
@@ -2495,6 +2546,15 @@ export class GameController implements IGameController {
     this.renderer.spawnBurstParticles(b.x, b.y, '#ffd86b', 20);
     this.renderer.spawnBurstParticles(b.x, b.y, '#7df9ff', 18);
     this.renderer.spawnBurstParticles(b.x, b.y, '#ff8fe8', 14);
+
+    if (this.onboarding.active && this.onboarding.step === 3 && !this.isZenMode) {
+      this.playBubblePopAudio(effectiveN, b.x);
+      this.haptic(24);
+      this.callouts = [];
+      this.spawnCallout(b.x, b.y + 0.14, `BUBBLE POPPED! +${pts}`, '#ffd86b', 1.18);
+      this.advanceOnboarding(4);
+      return;
+    }
 
     if (chainStep > 0) {
       this.playBubbleChainAudio(chainStep, totalChainCaged, b.x);
@@ -2765,7 +2825,10 @@ export class GameController implements IGameController {
     this.pearlCharge = Math.min(1, this.pearlCharge + (isBrink ? 0.72 : isClutch ? 0.55 : 0.24) + (inSolarFocal ? 0.3 : 0));
     this.checkPearlRefill();
 
-    if (isBrink) {
+    if (this.onboarding.active && this.onboarding.step === 2) {
+      this.callouts = [];
+      this.spawnCallout(h.x, h.y + 0.12, 'HOLE CLOSED! RING SAFE!', '#ffd86b', 1.14);
+    } else if (isBrink) {
       this.spawnCallout(h.x, h.y + 0.08, `BRINK WELD ×3 +${pts}`, '#ffe680', 1.16);
     } else if (inSolarFocal) {
       this.spawnPulse(h.x, h.y, 0.52, '#ffe066', 1.1);
@@ -2823,7 +2886,7 @@ export class GameController implements IGameController {
       this.tryTriggerDoubleSuture(h.x, h.y, angle, brinkRadiusMult);
     }
 
-    // Onboarding Beat 2 completion -> Beat 3 (TAP FOR SHOCKWAVE)
+    // Onboarding Step 2 completion -> Step 3 (BUBBLE TRAP)
     if (this.onboarding.active && this.onboarding.step === 2) {
       this.advanceOnboarding(3);
     }
@@ -2993,12 +3056,12 @@ export class GameController implements IGameController {
 
   private fireSurfactantPearl(x: number, y: number): void {
     if (this.pearls <= 0) {
-      this.spawnCallout(x, y, 'RECHARGING PEARL', '#d4b8ff', 0.82);
+      this.spawnCallout(x, y, 'BLAST ORB RECHARGING', '#d4b8ff', 0.82);
       return;
     }
 
     this.pearls -= 1;
-    const isOnboardingFinale = this.onboarding.active && this.onboarding.step === 3;
+    const isOnboardingFinale = this.onboarding.active && this.onboarding.step === 4;
     const radius = (isOnboardingFinale ? 0.62 : 0.46) * this.stats.pearlRadiusScale;
     const strength = isOnboardingFinale ? 1.3 : 1.05;
     this.detonatePearlWaveAt(x, y, radius, strength, '#ff8fe8', true);
@@ -3039,9 +3102,9 @@ export class GameController implements IGameController {
       }
     }
 
-    // Onboarding Beat 3 completion -> Awakening Done!
+    // Onboarding Step 4 completion -> Real Live Gameplay Begins!
     if (isOnboardingFinale) {
-      this.advanceOnboarding(4);
+      this.completeOnboarding();
     }
     this.hudDirty = true;
   }
@@ -3468,28 +3531,106 @@ export class GameController implements IGameController {
     this.renderNow(dt);
   }
 
-  private getOnboardingCuePoints(): { target: Vec2 | null; pathEnd: Vec2 | null } {
-    if (!this.onboarding.active) return { target: null, pathEnd: null };
-    if (this.onboarding.step === 0) {
-      return { target: { x: -0.32, y: 0.02 }, pathEnd: { x: 0.28, y: 0.02 } };
-    }
-    if (this.onboarding.step === 1) {
-      const h = this.holes[0];
-      return { target: h ? { x: h.x, y: h.y } : { x: 0, y: 0 }, pathEnd: null };
-    }
-    if (this.onboarding.step === 2) {
-      const h = this.holes[0];
-      if (!h) return { target: { x: 0, y: 0 }, pathEnd: null };
-      const span = Math.max(0.24, h.radius * 1.65);
+  private getOnboardingGuideOverlay(): OnboardingGuideOverlay | null {
+    if (!this.onboarding.active || this.phase !== 'playing' || this.isZenMode) return null;
+    const step = this.onboarding.step;
+    if (step === 0) {
       return {
-        target: { x: h.x - span * 0.88, y: h.y - span * 0.45 },
-        pathEnd: { x: h.x + span * 0.88, y: h.y + span * 0.45 },
+        step: 0,
+        totalSteps: 5,
+        kicker: 'STEP 1 OF 5 · OPEN A TRAP',
+        instruction: 'Drag slowly across the glowing line to open a dark trap hole.',
+        gestureType: 'drag',
+        from: { x: -0.34, y: -0.02 },
+        to: { x: 0.30, y: -0.02 },
       };
     }
-    if (this.onboarding.step === 3) {
-      return { target: { x: 0, y: 0 }, pathEnd: null };
+    if (step === 1) {
+      const h = this.holes[0];
+      const pos = h ? { x: h.x, y: h.y } : { x: 0, y: 0 };
+      return {
+        step: 1,
+        totalSteps: 5,
+        kicker: 'STEP 2 OF 5 · SHRED THE ENEMY',
+        instruction: 'Open holes are your traps! Watch it shred the enemy.',
+        gestureType: 'watch',
+        from: pos,
+        to: pos,
+        radius: h ? h.radius + 0.08 : 0.16,
+      };
     }
-    return { target: null, pathEnd: null };
+    if (step === 2) {
+      const h = this.holes[0];
+      const cx = h ? h.x : 0;
+      const cy = h ? h.y : -0.02;
+      const span = Math.max(0.28, (h?.radius ?? 0.14) * 1.75);
+      return {
+        step: 2,
+        totalSteps: 5,
+        kicker: 'STEP 3 OF 5 · CLOSE THE HOLE',
+        instruction: 'Swipe FAST across an open hole to close it BEFORE it hits the outer ring.',
+        gestureType: 'swipe',
+        from: { x: cx - span * 0.88, y: cy - span * 0.45 },
+        to: { x: cx + span * 0.88, y: cy + span * 0.45 },
+      };
+    }
+    if (step === 3) {
+      const b = this.bubbles[0];
+      if (b) {
+        return {
+          step: 3,
+          totalSteps: 5,
+          kicker: 'STEP 4 OF 5 · POP THE BUBBLE',
+          instruction: 'NOW TAP THE FLOATING BUBBLE TO EXPLODE THEM!',
+          gestureType: 'tap',
+          from: { x: b.x, y: b.y },
+          to: { x: b.x, y: b.y },
+          radius: b.radius + 0.06,
+        };
+      }
+      return {
+        step: 3,
+        totalSteps: 5,
+        kicker: 'STEP 4 OF 5 · BUBBLE TRAP',
+        instruction: 'Draw a CIRCLE around enemies to lift a 3D bubble, then TAP the bubble to pop!',
+        gestureType: 'circle',
+        from: { x: 0, y: 0 },
+        to: { x: 0, y: 0 },
+        radius: 0.34,
+      };
+    }
+    return {
+      step: 4,
+      totalSteps: 5,
+      kicker: 'STEP 5 OF 5 · BLAST & REPAIR',
+      instruction: 'TAP anywhere to fire a Blast Orb (bottom). It pushes enemies back and repairs danger!',
+      gestureType: 'tap',
+      from: { x: 0, y: 0 },
+      to: { x: 0, y: 0 },
+      radius: 0.24,
+    };
+  }
+
+  private getUrgentHolePos(): Vec2 | null {
+    if (this.phase !== 'playing' || this.isZenMode || this.onboarding.active || this.act.number !== 1) {
+      return null;
+    }
+    let worst: HoleEntity | null = null;
+    for (const h of this.holes) {
+      if (h.state === 'ruptured' && h.dangerRatio >= 0.44) {
+        if (!worst || h.dangerRatio > worst.dangerRatio) worst = h;
+      }
+    }
+    return worst ? { x: worst.x, y: worst.y } : null;
+  }
+
+  private getOnboardingCuePoints(): { target: Vec2 | null; pathEnd: Vec2 | null } {
+    const guide = this.getOnboardingGuideOverlay();
+    if (!guide) return { target: null, pathEnd: null };
+    if (guide.gestureType === 'drag' || guide.gestureType === 'swipe') {
+      return { target: guide.from, pathEnd: guide.to };
+    }
+    return { target: guide.from, pathEnd: null };
   }
 
   private renderNow(dt: number): void {
@@ -3576,6 +3717,8 @@ export class GameController implements IGameController {
       vistaPulse: clamp(this.vistaPulseTimer / 2.0, 0, 1),
       broodEggs: this.broodEggs.length > 0 ? this.broodEggs : undefined,
       thermalRing: this.thermalRing,
+      onboardingGuide: this.getOnboardingGuideOverlay(),
+      urgentHolePos: this.getUrgentHolePos(),
     };
     this.renderer.render(frame, dt);
   }
@@ -4058,53 +4201,59 @@ export class GameController implements IGameController {
     }
   }
 
-  // ---------- 4-BEAT INTERACTIVE SHOW-DON'T-TELL ONBOARDING ----------
+  // ---------- 5-STEP STRESS-FREE HANDS-ON PLAIN-ENGLISH COACH ----------
 
   private updateOnboardingBeats(dt: number): void {
     this.onboardingPulseTimer -= dt;
+    this.onboardingStepTimer += dt;
     this.onboardingGuidePhase = (this.onboardingGuidePhase + dt * 0.72) % 1;
 
     if (this.onboarding.step === 0) {
-      // Beat 0: Animated ghost drag wave right on the liquid + pulsing start target zone
+      // Step 1 of 5 (OPEN A TRAP): Calm lone spider near center + glowing drag path right in front of it
+      if (this.enemies.length === 0) {
+        this.spawnEnemyAt('capillary_spider', 0.08, 0.12);
+      } else {
+        const s = this.enemies[0];
+        s.vx += (0.08 - s.x) * 1.4 * dt;
+        s.vy += (0.12 - s.y) * 1.4 * dt;
+      }
       if (!this.pointerDown) {
         const t = this.onboardingGuidePhase;
-        const gx = -0.32 + t * 0.60;
-        const gy = 0.02 + Math.sin(t * Math.PI) * 0.06;
+        const gx = -0.34 + t * 0.64;
+        const gy = -0.02 + Math.sin(t * Math.PI) * 0.05;
         this.fluid.applyStylusStroke(gx, gy, 0.024, 0.002, 0.48, 0.05);
         if (this.onboardingPulseTimer <= 0) {
           this.onboardingPulseTimer = 0.95;
-          this.spawnPulse(-0.32, 0.02, 0.24, '#ffe184', 0.85);
+          this.spawnPulse(-0.34, -0.02, 0.24, '#ffe184', 0.85);
         }
       }
       return;
     }
 
     if (this.onboarding.step === 1) {
-      // Beat 1 (LET IT POP): Keep a crackling pocket + guide the spider right onto its rim!
+      // Step 2 of 5 (SHRED THE ENEMY): Lure the spider directly into the open trap hole (or auto-advance after 2.6s)
       let h = this.holes[0];
       if (!h) {
-        h = this.trySpawnMetastableHole(-0.04, 0.02, 0.062, 0.8) ?? this.holes[0];
+        h = this.trySpawnMetastableHole(-0.04, 0.02, 0.062, 0.7) ?? this.holes[0];
       }
       if (this.enemies.length === 0 && h) {
         const ang = Math.atan2(-h.y, -h.x) + 0.35;
-        this.spawnEnemyAt('capillary_spider', clamp(h.x + Math.cos(ang) * 0.16, -0.6, 0.6), clamp(h.y + Math.sin(ang) * 0.16, -0.6, 0.6));
+        this.spawnEnemyAt('capillary_spider', clamp(h.x + Math.cos(ang) * 0.15, -0.6, 0.6), clamp(h.y + Math.sin(ang) * 0.15, -0.6, 0.6));
       }
       if (h) {
-        if (h.state === 'metastable') {
-          this.onboarding.stepProgress = clamp(1 - h.metaTimer / Math.max(0.1, h.metaDuration), 0.1, 0.95);
-        } else {
-          this.onboarding.stepProgress = 0.95;
-        }
-        // Gently lure Beat 1's spider onto the pocket rim so the player ALWAYS witnesses the shred!
+        this.onboarding.stepProgress =
+          h.state === 'metastable'
+            ? clamp(1 - h.metaTimer / Math.max(0.1, h.metaDuration), 0.1, 0.95)
+            : 0.95;
         const spider = this.enemies[0];
         if (spider) {
           const dx = h.x - spider.x;
           const dy = h.y - spider.y;
           const d = Math.hypot(dx, dy) + 0.001;
-          const desiredDist = h.state === 'ruptured' ? h.radius * 0.85 : 0.11;
+          const desiredDist = h.state === 'ruptured' ? h.radius * 0.75 : 0.1;
           if (d > desiredDist) {
-            spider.vx += (dx / d) * 3.2 * dt;
-            spider.vy += (dy / d) * 3.2 * dt;
+            spider.vx += (dx / d) * 3.5 * dt;
+            spider.vy += (dy / d) * 3.5 * dt;
           }
         }
         if (this.onboardingPulseTimer <= 0) {
@@ -4112,11 +4261,15 @@ export class GameController implements IGameController {
           this.spawnPulse(h.x, h.y, h.radius + 0.14, '#ffffff', 0.65);
         }
       }
+      if (this.onboardingStepTimer >= 2.6) {
+        this.spawnCallout(0, 0.14, 'BOOM! ENEMY SHREDDED!', '#ffd86b', 1.15);
+        this.advanceOnboarding(2);
+      }
       return;
     }
 
     if (this.onboarding.step === 2) {
-      // Beat 2 (SLASH TO SEAL): Flash unmistakable animated slash-line directly across the black hole!
+      // Step 3 of 5 (CLOSE THE HOLE): Hold a slow-expanding pulsing hole near center with fast swipe guide!
       let h = this.holes[0];
       if (!h) {
         const spawned = this.trySpawnMetastableHole(0, -0.02, 0.09, 0.12);
@@ -4128,7 +4281,7 @@ export class GameController implements IGameController {
       }
       if (h && this.onboardingPulseTimer <= 0) {
         this.onboardingPulseTimer = 0.85;
-        const span = Math.max(0.24, h.radius * 1.65);
+        const span = Math.max(0.26, h.radius * 1.7);
         const angle = 0.48;
         const guideId = this.nextEntityId++;
         this.stitches.push({
@@ -4154,7 +4307,43 @@ export class GameController implements IGameController {
     }
 
     if (this.onboarding.step === 3) {
-      // Beat 3 (TAP FOR SHOCKWAVE): Rhythmic iridescent TAP pulse right at center + 2 flanking spiders
+      // Step 4 of 5 (BUBBLE TRAP): Keep 2 calm spiders side-by-side near center until circled into a 3D bubble & popped!
+      if (this.bubbles.length === 0) {
+        if (this.enemies.length < 2) {
+          this.enemies = [];
+          this.spawnEnemyAt('capillary_spider', -0.11, 0.02);
+          this.spawnEnemyAt('capillary_spider', 0.11, -0.02);
+        } else {
+          const targets = [
+            { x: -0.11, y: 0.02 },
+            { x: 0.11, y: -0.02 },
+          ];
+          for (let i = 0; i < Math.min(2, this.enemies.length); i++) {
+            const e = this.enemies[i];
+            e.vx = (targets[i].x - e.x) * 2.2;
+            e.vy = (targets[i].y - e.y) * 2.2;
+          }
+        }
+        if (this.onboardingPulseTimer <= 0) {
+          this.onboardingPulseTimer = 0.92;
+          this.spawnPulse(0, 0, 0.36, '#ffd86b', 0.78);
+        }
+      } else {
+        // Bubble inflated! Keep it hovering gently until the player taps it to explode them!
+        const b = this.bubbles[0];
+        b.age = Math.min(b.age, 1.5);
+        this.onboarding.promptTitle = 'STEP 4 OF 5 · POP THE BUBBLE';
+        this.onboarding.promptHint = 'NOW TAP THE FLOATING BUBBLE TO EXPLODE THEM!';
+        if (this.onboardingPulseTimer <= 0) {
+          this.onboardingPulseTimer = 0.75;
+          this.spawnPulse(b.x, b.y, b.radius + 0.18, '#7df9ff', 0.9);
+        }
+      }
+      return;
+    }
+
+    if (this.onboarding.step === 4) {
+      // Step 5 of 5 (BLAST & REPAIR): Rhythmic TAP target pulse + 2 approaching spiders + full Blast Orbs!
       if (this.pearls < 1) this.pearls = this.stats.maxPearls;
       if (this.onboardingPulseTimer <= 0) {
         this.onboardingPulseTimer = 0.82;
@@ -4836,17 +5025,19 @@ export class GameController implements IGameController {
             : this.chain === 2
               ? '2× CHAIN'
               : (tag ?? 'SHRED');
-    this.spawnCallout(
-      enemy.x,
-      enemy.y,
-      `${multLabel} +${pts}`,
-      this.chain >= 3 ? '#ffd166' : '#ffffff',
-      0.98 + Math.min(0.48, this.chain * 0.11)
-    );
-
-    // Onboarding Beat 1 completion -> Beat 2 (SLASH TO SEAL)
+    // Onboarding Step 1 completion -> Step 2 (CLOSE THE HOLE)
     if (isOnboardingShred) {
+      this.callouts = [];
+      this.spawnCallout(enemy.x, clamp(enemy.y + 0.12, -0.45, 0.52), 'BOOM! ENEMY SHREDDED!', '#ffd86b', 1.15);
       this.advanceOnboarding(2);
+    } else {
+      this.spawnCallout(
+        enemy.x,
+        enemy.y,
+        `${multLabel} +${pts}`,
+        this.chain >= 3 ? '#ffd166' : '#ffffff',
+        0.98 + Math.min(0.48, this.chain * 0.11)
+      );
     }
     this.hudDirty = true;
   }
@@ -5183,10 +5374,13 @@ export class GameController implements IGameController {
           this.spawnPulse(h.x, h.y, 0.22, '#e8f6ff', 0.72);
           this.playSfxSpatial('sfx_rupture_pop', 1.0, 0.96, h.x);
           this.haptic(8);
-          // Throttle duplicate SNAP-POP! callouts & keep boss combat clean
-          if (this.simTime - this.lastSnapPopCalloutTime >= 0.65 && (!this.boss || this.callouts.length < 2)) {
+          // Throttle duplicate SNAP-POP! callouts & keep onboarding + boss combat clean
+          if (!this.onboarding.active && this.simTime - this.lastSnapPopCalloutTime >= 0.65 && (!this.boss || this.callouts.length < 2)) {
             this.lastSnapPopCalloutTime = this.simTime;
             this.spawnCallout(h.x, h.y, 'SNAP-POP!', '#ffffff', 1.02);
+          } else if (this.onboarding.active && this.simTime - this.lastSnapPopCalloutTime >= 0.9) {
+            this.lastSnapPopCalloutTime = this.simTime;
+            this.spawnCallout(h.x, h.y, 'TRAP POP!', '#ffffff', 1.02);
           }
         }
       } else {
@@ -5276,7 +5470,7 @@ export class GameController implements IGameController {
           h.x *= 0.55;
           h.y *= 0.55;
           h.radius = Math.min(h.radius, 0.18);
-          this.spawnCallout(h.x, h.y, 'SLASH TO SEAL!', '#ffd166', 1.02);
+          this.spawnCallout(h.x, h.y, 'SWIPE TO CLOSE!', '#ffd166', 1.02);
         } else if (this.stats.rimGraceShield && !this.rimGraceUsed) {
           this.rimGraceUsed = true;
           this.rimBreachCooldown = 0.95;
@@ -5327,7 +5521,9 @@ export class GameController implements IGameController {
           this.spawnCallout(
             0,
             0.14,
-            this.rimShields === 1 ? 'LAST SHIELD!' : `SHIELD (${this.rimShields} LEFT)`,
+            this.rimShields === 1
+              ? 'HOLE HIT RING! (1 LIFE LEFT)'
+              : `HOLE HIT RING! (${this.rimShields} LIVES LEFT)`,
             this.rimShields === 1 ? '#ff6b8b' : '#ffd166',
             1.15
           );
@@ -5496,20 +5692,23 @@ export class GameController implements IGameController {
 
   private advanceOnboarding(nextStep: 1 | 2 | 3 | 4): void {
     this.onboardingPulseTimer = 0.05;
+    this.onboardingStepTimer = 0;
     if (nextStep === 1) {
       this.onboarding = {
         active: true,
         step: 1,
         stepProgress: 0.1,
-        promptTitle: '2/4  LET IT POP TO SHRED',
-        promptHint: 'Watch the expanding rim shatter the spider.',
+        promptTitle: 'STEP 2 OF 5 · SHRED THE ENEMY',
+        promptHint: 'Open holes are your traps! Watch it shred the enemy.',
       };
-      const h = this.holes[0] ?? this.trySpawnMetastableHole(-0.04, 0.02, 0.062, 0.85);
+      const h = this.holes[0] ?? this.trySpawnMetastableHole(-0.04, 0.02, 0.062, 0.7);
       if (h) {
-        h.metaTimer = Math.min(h.metaTimer, 0.85);
-        const sx = clamp(h.x + 0.15, -0.55, 0.55);
-        const sy = clamp(h.y + 0.05, -0.55, 0.55);
-        this.spawnEnemyAt('capillary_spider', sx, sy);
+        h.metaTimer = Math.min(h.metaTimer, 0.7);
+        if (this.enemies.length === 0) {
+          const sx = clamp(h.x + 0.15, -0.55, 0.55);
+          const sy = clamp(h.y + 0.05, -0.55, 0.55);
+          this.spawnEnemyAt('capillary_spider', sx, sy);
+        }
       }
       this.playOnboardingAudio(0);
     } else if (nextStep === 2) {
@@ -5517,10 +5716,9 @@ export class GameController implements IGameController {
         active: true,
         step: 2,
         stepProgress: 0,
-        promptTitle: '3/4  SLASH ACROSS THE HOLE',
-        promptHint: 'Swipe straight through the black tear to weld it shut.',
+        promptTitle: 'STEP 3 OF 5 · CLOSE THE HOLE',
+        promptHint: 'Swipe FAST across an open hole to close it BEFORE it hits the outer ring.',
       };
-      // Ensure a clear centered ruptured hole ready to be slashed shut
       if (this.holes.length === 0) {
         const h = this.trySpawnMetastableHole(0.0, -0.02, 0.12, 0.08);
         if (h) {
@@ -5537,39 +5735,64 @@ export class GameController implements IGameController {
       this.playOnboardingAudio(1);
     } else if (nextStep === 3) {
       this.clearGuideStitches();
-      // Gently clear any secondary holes so Beat 3 focuses cleanly on TAP FOR SHOCKWAVE
       for (const h of this.holes) {
         this.fluid.applyHealPatch(h.x, h.y, h.radius + 0.14, 160);
       }
       this.holes = [];
+      this.enemies = [];
+      this.bubbles = [];
+      this.trappedEnemyIdsSet.clear();
       this.onboarding = {
         active: true,
         step: 3,
         stepProgress: 0,
-        promptTitle: '4/4  TAP FOR SHOCKWAVE',
-        promptHint: 'Tap anywhere to blast enemies back and heal the film.',
+        promptTitle: 'STEP 4 OF 5 · BUBBLE TRAP',
+        promptHint: 'Draw a CIRCLE around enemies to lift a 3D bubble, then TAP the bubble to pop!',
+      };
+      this.spawnEnemyAt('capillary_spider', -0.11, 0.02);
+      this.spawnEnemyAt('capillary_spider', 0.11, -0.02);
+      this.playOnboardingAudio(2);
+    } else {
+      this.clearGuideStitches();
+      for (const h of this.holes) {
+        this.fluid.applyHealPatch(h.x, h.y, h.radius + 0.14, 160);
+      }
+      this.holes = [];
+      this.bubbles = [];
+      this.trappedEnemyIdsSet.clear();
+      this.enemies = [];
+      this.onboarding = {
+        active: true,
+        step: 4,
+        stepProgress: 0,
+        promptTitle: 'STEP 5 OF 5 · BLAST & REPAIR',
+        promptHint: 'TAP anywhere to fire a Blast Orb (bottom). It pushes enemies back and repairs danger!',
       };
       this.pearls = this.stats.maxPearls;
       this.spawnEnemyAt('capillary_spider', -0.24, 0.12);
       this.spawnEnemyAt('capillary_spider', 0.24, -0.10);
       this.playOnboardingAudio(2);
-    } else {
-      this.clearGuideStitches();
-      this.onboarding = {
-        active: false,
-        step: 4,
-        stepProgress: 1,
-        promptTitle: '',
-        promptHint: '',
-      };
-      this.save = { ...this.save, onboardingCompleted: true };
-      persistSaveData(this.save);
-      this.score += 500;
-      this.spawnTimer = 1.6;
-      this.spawnPredatorPack();
-      this.spawnCallout(0, 0.14, 'READY · +500', '#ffd166', 1.1);
-      this.playOnboardingAudio(3);
     }
+    this.notifyUI();
+  }
+
+  private completeOnboarding(): void {
+    this.clearGuideStitches();
+    this.onboarding = {
+      active: false,
+      step: 4,
+      stepProgress: 1,
+      promptTitle: '',
+      promptHint: '',
+    };
+    this.save = { ...this.save, onboardingCompleted: true };
+    persistSaveData(this.save);
+    this.score += 500;
+    this.spawnTimer = 1.6;
+    this.spawnPredatorPack();
+    this.callouts = [];
+    this.spawnCallout(0, 0.14, 'READY! SURVIVE UNTIL 0:00!', '#ffd166', 1.12);
+    this.playOnboardingAudio(3);
     this.notifyUI();
   }
 
@@ -5706,6 +5929,10 @@ export class GameController implements IGameController {
     this.rimIntegrity = 0;
     this.zeroPopBonus = false;
     this.haptic(24);
+    this.defeatTip =
+      reason === 'TIME EXPIRED'
+        ? 'Time ran out before the Boss fell! Open dark trap holes under the Boss, or swipe through glowing attacks to deal huge bonus damage.'
+        : 'An open hole hit the outer ring 3 times. Swipe fast across glowing holes to close them before they reach the edge!';
     this.spawnCallout(0, 0.08, reason, '#ff6b8b', 1.3);
 
     if (this.mode === 'endless') {
@@ -5852,6 +6079,30 @@ export class GameController implements IGameController {
         this.phase = 'victory';
         this.notifyUI();
         return this.newlyUnlockedRelicBoss;
+      },
+      startGuidedTutorial: () => this.startGuidedTutorial(),
+      setOnboardingStep: (step: 0 | 1 | 2 | 3 | 4) => {
+        if (this.phase !== 'playing' || !this.onboarding.active) {
+          this.startGuidedTutorial();
+        }
+        if (step === 0) {
+          this.onboarding = {
+            active: true,
+            step: 0,
+            stepProgress: 0,
+            promptTitle: 'STEP 1 OF 5 · OPEN A TRAP',
+            promptHint: 'Drag slowly across the glowing line to open a dark trap hole.',
+          };
+          this.holes = [];
+          this.bubbles = [];
+          this.trappedEnemyIdsSet.clear();
+          this.enemies = [];
+          this.spawnEnemyAt('capillary_spider', 0.08, 0.12);
+          this.notifyUI();
+        } else {
+          this.advanceOnboarding(step);
+        }
+        return this.getOnboardingGuideOverlay();
       },
       getPerformance: () => {
         const gov = this.renderer.getQualityGovernor();

@@ -33,6 +33,17 @@ const ICON_PAUSE = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="4
 const ICON_CAMERA_SNAP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h2.1l1.2-2h4.4l1.2 2h2.1A2.5 2.5 0 0 1 20 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5z"/><circle cx="12" cy="13" r="3.4"/><circle cx="17.2" cy="9.2" r="0.7" fill="currentColor" stroke="none"/></svg>`;
 const ICON_MINI_STAR = `<svg class="hud-mini-star-svg" viewBox="0 0 16 16" aria-hidden="true"><polygon points="8,1.3 9.9,5.5 14.5,6.1 11.1,9.2 12,13.8 8,11.5 4,13.8 4.9,9.2 1.5,6.1 6.1,5.5"/></svg>`;
 
+interface OnboardingGuideOverlay {
+  step: number;
+  totalSteps: number;
+  kicker: string;
+  instruction: string;
+  gestureType: 'drag' | 'watch' | 'swipe' | 'circle' | 'tap';
+  from: { x: number; y: number };
+  to: { x: number; y: number };
+  radius?: number;
+}
+
 type ExtendedController = GameController & {
   startZen?: (actIndex?: number) => void;
   setZenAct?: (actIndex: number) => void;
@@ -45,6 +56,7 @@ type ExtendedController = GameController & {
   orbitRelic?: (dx: number, dy: number) => void;
   setGyroEnabled?: (enabled: boolean) => void;
   isGyroEnabled?: () => boolean;
+  startTutorial?: () => void;
 };
 
 type ExtendedHudSnapshot = HudSnapshot & {
@@ -74,6 +86,8 @@ type ExtendedHudSnapshot = HudSnapshot & {
   liveStars?: number;
   nextStarScore?: number;
   newlyUnlockedRelicBoss?: number | null;
+  onboardingGuide?: OnboardingGuideOverlay | null;
+  defeatTip?: string;
 };
 
 interface BossRelicMeta {
@@ -135,32 +149,53 @@ interface OnboardingStepSpec {
   icon: string;
 }
 
-const ONBOARDING_STEPS: Record<0 | 1 | 2 | 3, OnboardingStepSpec> = {
+const ONBOARDING_STEPS: Record<0 | 1 | 2 | 3 | 4, OnboardingStepSpec> = {
   0: {
-    badge: '1/4',
-    headline: 'DRAG TO CARVE A TRAP',
-    hint: 'Glide across the film to pull a dark pocket behind your wake.',
+    badge: 'STEP 1 OF 5 · OPEN A TRAP',
+    headline: 'OPEN A TRAP',
+    hint: 'Drag slowly across the glowing line to open a dark trap hole.',
     icon: MICRO_SVG_DRAG,
   },
   1: {
-    badge: '2/4',
-    headline: 'LET IT POP TO SHRED',
-    hint: 'Wait for the violet flash. Its expanding rim shreds nearby foes.',
+    badge: 'STEP 2 OF 5 · SHRED THE ENEMY',
+    headline: 'SHRED THE ENEMY',
+    hint: 'Open holes are your traps! Watch it shred the enemy.',
     icon: MICRO_SVG_POP,
   },
   2: {
-    badge: '3/4',
-    headline: 'SLASH ACROSS THE HOLE',
-    hint: 'Swipe fast through an open tear to seal it before it hits the rim.',
+    badge: 'STEP 3 OF 5 · CLOSE THE HOLE',
+    headline: 'CLOSE THE HOLE',
+    hint: 'Swipe FAST across an open hole to close it BEFORE it hits the outer ring.',
     icon: MICRO_SVG_SLASH,
   },
   3: {
-    badge: '4/4',
-    headline: 'TAP FOR SHOCKWAVE',
-    hint: 'Short-tap anywhere to burst a Pearl wave and heal thin film.',
+    badge: 'STEP 4 OF 5 · BUBBLE TRAP',
+    headline: 'BUBBLE TRAP',
+    hint: 'Draw a CIRCLE around enemies to lift a 3D bubble, then TAP the bubble to pop!',
+    icon: MICRO_SVG_LOOP,
+  },
+  4: {
+    badge: 'STEP 5 OF 5 · BLAST & REPAIR',
+    headline: 'BLAST & REPAIR',
+    hint: 'TAP anywhere to fire a Blast Orb (bottom). It pushes enemies back and repairs danger!',
     icon: MICRO_SVG_TAP,
   },
 };
+
+function iconForGestureType(kind: OnboardingGuideOverlay['gestureType']): string {
+  switch (kind) {
+    case 'drag':
+      return MICRO_SVG_DRAG;
+    case 'watch':
+      return MICRO_SVG_POP;
+    case 'swipe':
+      return MICRO_SVG_SLASH;
+    case 'circle':
+      return MICRO_SVG_LOOP;
+    case 'tap':
+      return MICRO_SVG_TAP;
+  }
+}
 
 interface ActWorldTheme {
   roman: string;
@@ -219,8 +254,8 @@ const ACT_WORLD_THEMES: Record<ActId, ActWorldTheme> = {
     worldName: 'Solar Eclipse',
     shortName: 'ECLIPSE',
     mechanicBadge: 'EVENT HORIZON SPIRAL',
-    shortMechanic: 'Curve orbital swarms into Double Sutures',
-    subtitle: 'Obsidian corona singularity. Curve orbital swarms into Double Sutures.',
+    shortMechanic: 'Curve orbital swarms into Double Closes',
+    subtitle: 'Obsidian corona singularity. Curve orbital swarms into Double Closes.',
     swatchGradient: 'linear-gradient(135deg, #14192b 0%, #f8edd6 100%)',
     accent: '#f4e8ce',
   },
@@ -265,31 +300,51 @@ const THEME_CRAFT_TAGLINES: Record<ThemeId, string> = {
 };
 
 const REAGENT_SPECIMEN_COPY: Record<ReagentId, { badge: string; copy: string }> = {
-  reagent_cryo_glycerin: { badge: '−35% EXPAND', copy: 'Holes expand slower, giving wider trap and seal windows.' },
-  reagent_tesla_filament: { badge: 'ARC WELD', copy: 'Sealing a hole discharges a chain arc into nearby foes.' },
-  reagent_bipolar_surfactant: { badge: 'DOUBLE WAVE', copy: 'Every Pearl tap fires a second rebound shockwave.' },
+  reagent_cryo_glycerin: { badge: '−35% EXPAND', copy: 'Holes expand slower, giving wider trap and close windows.' },
+  reagent_tesla_filament: { badge: 'ARC CLOSE', copy: 'Closing a hole discharges a chain arc into nearby foes.' },
+  reagent_bipolar_surfactant: { badge: 'DOUBLE WAVE', copy: 'Every Blast Orb tap fires a second rebound shockwave.' },
   reagent_mercury_crests: { badge: '2× FORCE', copy: 'Dragged Gold waves slam enemies back with double force.' },
   reagent_solar_caustic: { badge: 'CREST BURN', copy: 'Thick Gold and Magenta ridges scorch enemies crossing them.' },
-  reagent_prism_split: { badge: '3× RICOCHET', copy: 'Pearl waves launch 3 bouncing micro-pearls off thick crests.' },
+  reagent_prism_split: { badge: '3× RICOCHET', copy: 'Blast waves launch 3 bouncing mini-orbs off thick crests.' },
   reagent_magnetic_pins: { badge: 'PULL PINS', copy: 'Chamber pins pull nearby enemies inward toward your traps.' },
   reagent_harmonic_echo: { badge: '+50% CHAIN', copy: 'Chain shred multipliers climb 50% faster per kill.' },
-  reagent_silver_armor: { badge: '−40% DRAIN', copy: 'Thin silver film resists enemy leeching by 40%.' },
-  reagent_void_siphon: { badge: '+45% PEARL', copy: 'Every shredded enemy refills nearly half a Pearl charge.' },
-  reagent_copper_resonance: { badge: '+45% SLASH', copy: 'Tear-sealing slashes connect from 45% wider sweep angles.' },
-  reagent_capillary_surge: { badge: '+0.6S LURE', copy: 'Extends violet pre-pop flash for cleaner enemy lures.' },
-  reagent_volatile_dew: { badge: 'STUN BLAST', copy: 'Sweeping Dew triggers a shock burst that stuns nearby foes.' },
-  reagent_obsidian_edge: { badge: '+35% CARVE', copy: 'Drags carve dark trap pockets 35% faster.' },
-  reagent_amber_viscosity: { badge: '−35% SPEED', copy: 'Thick emerald film slows chasing enemies 35% harder.' },
-  reagent_needle_stitch: { badge: 'DEEP HEAL', copy: 'Sealing a tear floods the zone with thick emerald film.' },
-  reagent_refraction_lens: { badge: '+35% WAVE', copy: 'Pearl shockwaves expand 35% wider across the chamber.' },
-  reagent_pearl_cascade: { badge: '+1 PEARL', copy: 'Adds +1 maximum Pearl slot and faster shred recharge.' },
-  reagent_meniscus_shield: { badge: 'RIM REBOUND', copy: 'Bounces one extra fatal rim breach safely inward.' },
-  reagent_quantum_rim: { badge: '+40% SHRED', copy: 'Expanding hole rims shred enemies in a 40% wider ring.' },
+  reagent_silver_armor: { badge: '−40% DRAIN', copy: 'Thin silver areas resist enemy draining by 40%.' },
+  reagent_void_siphon: { badge: '+45% ORB', copy: 'Every shredded enemy refills nearly half a Blast Orb.' },
+  reagent_copper_resonance: { badge: '+45% SWIPE', copy: 'Hole-closing swipes connect from 45% wider sweep angles.' },
+  reagent_capillary_surge: { badge: '+0.6S LURE', copy: 'Extends violet pre-pop warning for cleaner enemy lures.' },
+  reagent_volatile_dew: { badge: 'STUN BLAST', copy: 'Sweeping Gold Drops triggers a shock burst that stuns nearby foes.' },
+  reagent_obsidian_edge: { badge: '+35% CARVE', copy: 'Drags open dark trap pockets 35% faster.' },
+  reagent_amber_viscosity: { badge: '−35% SPEED', copy: 'Thick emerald liquid slows chasing enemies 35% harder.' },
+  reagent_needle_stitch: { badge: 'DEEP REPAIR', copy: 'Closing a hole floods the zone with thick safe liquid.' },
+  reagent_refraction_lens: { badge: '+35% WAVE', copy: 'Blast shockwaves expand 35% wider across the chamber.' },
+  reagent_pearl_cascade: { badge: '+1 ORB', copy: 'Adds +1 maximum Blast Orb slot and faster shred recharge.' },
+  reagent_meniscus_shield: { badge: '+1 LIFE SHIELD', copy: 'Saves you from one extra hole hitting the outer ring.' },
+  reagent_quantum_rim: { badge: '+40% SHRED', copy: 'Expanding hole edges shred enemies in a 40% wider ring.' },
   reagent_thermal_balance: { badge: 'VENT SHIELD', copy: 'Negates molten drain and boosts wave power near vents.' },
-  reagent_gilded_wake: { badge: 'DEW MAGNET', copy: 'Gold crests pull Dew straight into your path for +35% score.' },
-  reagent_catenoid_flux: { badge: '+45% BOSS', copy: 'Rim pops deal 45% more shatter damage to Boss cores.' },
-  reagent_zero_point: { badge: 'FREE WAVE', copy: 'Sealing a large tear fires a free shockwave and arc.' },
+  reagent_gilded_wake: { badge: 'DROP MAGNET', copy: 'Gold crests pull Gold Drops into your path for +35% score.' },
+  reagent_catenoid_flux: { badge: '+45% BOSS', copy: 'Trap pops deal 45% more shatter damage to Boss cores.' },
+  reagent_zero_point: { badge: 'FREE WAVE', copy: 'Closing a large hole fires a free shockwave and arc.' },
 };
+
+function plainEnglishGuideText(text: string): string {
+  return text
+    .replace(/\bBipolar Surfactant\b/gi, 'Double Shockwave')
+    .replace(/\bSurfactant Pearl\b/gi, 'Blast Orb')
+    .replace(/\bSurfactant\b/gi, 'Shockwave')
+    .replace(/\bPearl Reservoir\b/gi, 'Extra Blast Orb')
+    .replace(/\bPearl\b/gi, 'Blast Orb')
+    .replace(/\bGilded Suture\b/gi, 'Golden Repair')
+    .replace(/\bDouble Sutures\b/gi, 'Double Closes')
+    .replace(/\bSuture\b/gi, 'Close')
+    .replace(/\bRim Rebound\b/gi, 'Life Shield')
+    .replace(/\bMeniscus Safeguard\b/gi, 'Ring Safeguard')
+    .replace(/\bFrenzied Meniscus Feed\b/gi, 'Frenzied Feeding')
+    .replace(/\bMeniscus\b/gi, 'Liquid Edge')
+    .replace(/\bThe Capillary Broodmother\b/gi, 'The Broodmother')
+    .replace(/\bCapillary Webbing\b/gi, 'Silk Webbing')
+    .replace(/\bCapillary Surge\b/gi, 'Longer Warning')
+    .replace(/\bCapillary\b/gi, 'Surface');
+}
 
 const TIER_SHORT_LABELS: Record<'auto' | QualityTier, string> = {
   auto: 'AUTO',
@@ -299,7 +354,7 @@ const TIER_SHORT_LABELS: Record<'auto' | QualityTier, string> = {
   low: 'LOW',
 };
 
-const PRIORITY_CALLOUT_RE = /PHASE|BREAK|OVERDRIVE|PRISM ZONE|ZONE|CHAIN CAGE|PRISM CAGE|AIR SUTURE|CAGE|SILK SEVERED|MIMIC SPRUNG|SOLAR DEFLECT|DUEL PARRY|ECLIPSE FRACTURE|BROOD CRUSH|THERMAL QUENCH|SYNERGY|OVERLOAD|HARMONY|GRAVITY WELL|AEGIS ALCHEMY|CLUTCH|BRINK|COUNTER-SLICE|SUTURE|SCORCH|THUNDER|CRYO|SHATTER|SYMPHONIC|CRESCENDO|TRANSCEND|SOVEREIGN|32×|×32|SHIELD|SAVED|SURGE/i;
+const PRIORITY_CALLOUT_RE = /PHASE|BREAK|OVERDRIVE|PRISM ZONE|ZONE|CHAIN CAGE|PRISM CAGE|AIR SUTURE|CAGE|SILK SEVERED|MIMIC SPRUNG|SOLAR DEFLECT|DUEL PARRY|ECLIPSE FRACTURE|BROOD CRUSH|THERMAL QUENCH|HOLE HIT RING|LIVES LEFT|TRAP OPEN|TRAP POP|ENEMY SHREDDED|HOLE CLOSED|BUBBLE LIFTED|BUBBLE POPPED|READY!|SYNERGY|OVERLOAD|HARMONY|GRAVITY WELL|AEGIS ALCHEMY|CLUTCH|BRINK|COUNTER-SLICE|SUTURE|SCORCH|THUNDER|CRYO|SHATTER|SYMPHONIC|CRESCENDO|TRANSCEND|SOVEREIGN|32×|×32|SHIELD|SAVED|SURGE/i;
 
 function getCalloutBannerTone(text: string): string {
   if (/ECLIPSE FRACTURE/i.test(text)) return 'eclipse';
@@ -381,6 +436,7 @@ export class UIManager {
     onboardingBanner: HTMLElement | null;
     onboardingIcon: HTMLElement | null;
     onboardingStep: HTMLElement | null;
+    onboardingDots: HTMLElement | null;
     onboardingTitle: HTMLElement | null;
     onboardingHint: HTMLElement | null;
     onboardingProgress: HTMLElement | null;
@@ -411,6 +467,7 @@ export class UIManager {
     onboardingBanner: null,
     onboardingIcon: null,
     onboardingStep: null,
+    onboardingDots: null,
     onboardingTitle: null,
     onboardingHint: null,
     onboardingProgress: null,
@@ -655,12 +712,14 @@ export class UIManager {
             <span class="wordmark-bold">BLACK</span>
           </h1>
           <div class="title-reticle">${CREST_SVG_NEWTON_BLACK}</div>
-          <div class="title-verb-micro-row" aria-label="Controls: Drag to trap, Slash to seal, Tap to heal">
-            <span class="verb-micro-item">${MICRO_SVG_DRAG}<span>DRAG</span></span>
+          <div class="title-verb-micro-row" aria-label="Controls: Drag to open a trap, Swipe to close a hole, Circle to bubble-trap enemies, Tap to blast and repair">
+            <span class="verb-micro-item">${MICRO_SVG_DRAG}<span>DRAG = TRAP</span></span>
             <span class="verb-sep" aria-hidden="true">·</span>
-            <span class="verb-micro-item">${MICRO_SVG_SLASH}<span>SLASH</span></span>
+            <span class="verb-micro-item">${MICRO_SVG_SLASH}<span>SWIPE = CLOSE</span></span>
             <span class="verb-sep" aria-hidden="true">·</span>
-            <span class="verb-micro-item">${MICRO_SVG_TAP}<span>TAP</span></span>
+            <span class="verb-micro-item">${MICRO_SVG_LOOP}<span>CIRCLE = BUBBLE</span></span>
+            <span class="verb-sep" aria-hidden="true">·</span>
+            <span class="verb-micro-item">${MICRO_SVG_TAP}<span>TAP = BLAST</span></span>
           </div>
         </div>
 
@@ -774,9 +833,10 @@ export class UIManager {
 
   private renderPlayingHud(hud: ExtendedHudSnapshot): void {
     const actNum = hud.actIndex ?? hud.act.number;
+    const isOnboarding = Boolean(hud.onboardingGuide || hud.onboarding?.active);
     const veilKey = `${hud.mode}|${actNum}|${hud.chamber.id}|${hud.endlessWave}`;
-    const showEntryVeil = veilKey !== this.lastEntryVeilKey;
-    if (showEntryVeil) {
+    const showEntryVeil = !isOnboarding && veilKey !== this.lastEntryVeilKey;
+    if (showEntryVeil || isOnboarding) {
       this.lastEntryVeilKey = veilKey;
     }
 
@@ -807,10 +867,11 @@ export class UIManager {
                 </span>
               </div>
               <div class="hud-zone-badge" data-ref="zoneBadge" style="display:none">PRISM ZONE</div>
-              <div class="hud-rim-pips" data-ref="rimPips" aria-label="Meniscus Integrity Shields">
+              <div class="hud-rim-pips" data-ref="rimPips" aria-label="Lives Remaining">
                 <span class="rim-pip lit"></span>
                 <span class="rim-pip lit"></span>
                 <span class="rim-pip lit"></span>
+                <span class="rim-lives-label tabular-num">3 LIVES</span>
               </div>
             </div>
 
@@ -826,8 +887,8 @@ export class UIManager {
             <div class="onboarding-icon-well" data-ref="onboardingIcon"></div>
             <div class="onboarding-copy">
               <div class="onboarding-headline-row">
-                <span class="onboarding-step-pill tabular-num" data-ref="onboardingStep">1/4</span>
-                <span class="onboarding-title" data-ref="onboardingTitle"></span>
+                <span class="onboarding-kicker" data-ref="onboardingTitle"></span>
+                <span class="onboarding-dots" data-ref="onboardingDots" aria-hidden="true"></span>
               </div>
               <p class="onboarding-hint" data-ref="onboardingHint"></p>
             </div>
@@ -856,12 +917,12 @@ export class UIManager {
         <div class="hud-bottom">
           <div class="hud-lasso-whisper" data-ref="lassoWhisper" style="display:none" aria-hidden="true">
             <span class="hud-lasso-icon">${MICRO_SVG_LOOP}</span>
-            <span class="hud-lasso-text">DRAW A LOOP TO CAGE IN A 3D BUBBLE</span>
+            <span class="hud-lasso-text">DRAW A CIRCLE AROUND ENEMIES TO BUBBLE-TRAP THEM</span>
           </div>
           <div class="hud-pearl-dock">
             <div class="pearl-tray">
               <div class="pearl-orbs-row" data-ref="pearlRow"></div>
-              <span class="hud-pearl-cue" data-ref="pearlCue">TAP · PEARL</span>
+              <span class="hud-pearl-cue" data-ref="pearlCue">TAP · BLAST &amp; REPAIR</span>
             </div>
           </div>
         </div>
@@ -892,6 +953,7 @@ export class UIManager {
       onboardingBanner: q('onboardingBanner'),
       onboardingIcon: q('onboardingIcon'),
       onboardingStep: q('onboardingStep'),
+      onboardingDots: q('onboardingDots'),
       onboardingTitle: q('onboardingTitle'),
       onboardingHint: q('onboardingHint'),
       onboardingProgress: q('onboardingProgress'),
@@ -1055,9 +1117,15 @@ export class UIManager {
       r.prismBloom.style.opacity = Math.max(bloom, overdriveFloor).toFixed(2);
     }
     const actNum = hud.actIndex ?? hud.act.number;
+    const isOnboarding = Boolean(hud.onboardingGuide || hud.onboarding?.active);
     if (r.veilSlot) {
       const veilKey = `${hud.mode}|${actNum}|${hud.chamber.id}|${hud.endlessWave}`;
-      if (veilKey !== this.lastEntryVeilKey) {
+      if (isOnboarding) {
+        this.lastEntryVeilKey = veilKey;
+        if (r.veilSlot.childElementCount > 0) {
+          r.veilSlot.innerHTML = '';
+        }
+      } else if (veilKey !== this.lastEntryVeilKey) {
         this.lastEntryVeilKey = veilKey;
         r.veilSlot.innerHTML = this.buildEntryVeilMarkup(hud);
       }
@@ -1175,6 +1243,8 @@ export class UIManager {
         for (let i = 0; i < maxPips; i++) {
           pipsHtml += `<span class="rim-pip ${i < litPips ? 'lit' : 'spent'}"></span>`;
         }
+        const livesText = litPips === 1 ? '1 LIFE' : `${litPips} LIVES`;
+        pipsHtml += `<span class="rim-lives-label tabular-num">${livesText}</span>`;
         r.rimPips.innerHTML = pipsHtml;
       }
     }
@@ -1215,20 +1285,34 @@ export class UIManager {
         }
       }
     }
-    if (r.onboardingBanner && r.onboardingIcon && r.onboardingStep && r.onboardingTitle && r.onboardingHint) {
-      if (hud.onboarding.active && hud.onboarding.step < 4) {
+    if (r.onboardingBanner && r.onboardingIcon && r.onboardingTitle && r.onboardingHint) {
+      const guide = hud.onboardingGuide ?? null;
+      const showGuide = Boolean(guide) || (hud.onboarding.active && hud.onboarding.step < 5);
+      if (showGuide) {
         r.onboardingBanner.style.display = 'grid';
-        const stepKey = String(hud.onboarding.step);
+        const stepIdx = guide ? guide.step : Math.max(0, Math.min(4, hud.onboarding.step));
+        const totalSteps = guide ? Math.max(1, guide.totalSteps) : 5;
+        const fallbackSpec = ONBOARDING_STEPS[Math.max(0, Math.min(4, stepIdx)) as 0 | 1 | 2 | 3 | 4];
+        const kickerText = guide ? guide.kicker : fallbackSpec.badge;
+        const instructionText = guide ? guide.instruction : fallbackSpec.hint;
+        const iconHtml = guide ? iconForGestureType(guide.gestureType) : fallbackSpec.icon;
+        const stepKey = `${stepIdx}|${totalSteps}|${guide?.gestureType ?? 'fallback'}|${kickerText}|${instructionText}`;
         if (r.onboardingBanner.dataset.step !== stepKey) {
           r.onboardingBanner.dataset.step = stepKey;
-          const spec = ONBOARDING_STEPS[hud.onboarding.step as 0 | 1 | 2 | 3];
-          r.onboardingIcon.innerHTML = spec.icon;
-          r.onboardingStep.textContent = spec.badge;
-          r.onboardingTitle.textContent = spec.headline;
-          r.onboardingHint.textContent = spec.hint;
+          r.onboardingIcon.innerHTML = iconHtml;
+          r.onboardingTitle.textContent = kickerText;
+          r.onboardingHint.textContent = instructionText;
+          if (r.onboardingDots) {
+            let dotsHtml = '';
+            for (let d = 0; d < totalSteps; d++) {
+              const cls = d < stepIdx ? 'done' : d === stepIdx ? 'active' : '';
+              dotsHtml += `<span class="onboarding-dot ${cls}"></span>`;
+            }
+            r.onboardingDots.innerHTML = dotsHtml;
+          }
         }
         if (r.onboardingProgress) {
-          const pct = Math.max(0, Math.min(100, Math.round(hud.onboarding.stepProgress * 100)));
+          const pct = Math.max(0, Math.min(100, Math.round(((stepIdx + hud.onboarding.stepProgress) / totalSteps) * 100)));
           r.onboardingProgress.style.width = `${pct}%`;
         }
       } else {
@@ -1275,7 +1359,7 @@ export class UIManager {
         }
         r.pearlRow.innerHTML = html;
         if (r.pearlCue) {
-          r.pearlCue.textContent = hud.pearls > 0 ? 'TAP · PEARL' : 'CHARGING';
+          r.pearlCue.textContent = hud.pearls > 0 ? 'TAP · BLAST & REPAIR' : 'RECHARGING';
           r.pearlCue.classList.toggle('ready', hud.pearls > 0);
         }
       }
@@ -1484,10 +1568,10 @@ export class UIManager {
             <div class="codex-sigil-badge boss">${renderBossSvg(b.id, 24)}</div>
             <div class="codex-entry-body">
               <div class="codex-entry-head">
-                <span>${escapeHtml(b.name)}</span>
+                <span>${escapeHtml(plainEnglishGuideText(b.name))}</span>
                 <span class="codex-entry-tag tabular-num">${b.maxHp} HP</span>
               </div>
-              <div class="codex-entry-desc">${b.phases.map((p) => p.label).join(' → ')}</div>
+              <div class="codex-entry-desc">${b.phases.map((p) => escapeHtml(plainEnglishGuideText(p.label))).join(' → ')}</div>
             </div>
           </div>
         `
@@ -1501,10 +1585,10 @@ export class UIManager {
           <div class="codex-sigil-badge">${renderReagentSvg(r.id, 22)}</div>
           <div class="codex-entry-body">
             <div class="codex-entry-head">
-              <span>${escapeHtml(r.name)}</span>
-              <span class="codex-entry-tag" style="color:${r.accentHex}">${escapeHtml(specimen?.badge ?? r.tag)}</span>
+              <span>${escapeHtml(plainEnglishGuideText(r.name))}</span>
+              <span class="codex-entry-tag" style="color:${r.accentHex}">${escapeHtml(plainEnglishGuideText(specimen?.badge ?? r.tag))}</span>
             </div>
-            <div class="codex-entry-desc">${escapeHtml(specimen?.copy ?? r.summary)}</div>
+            <div class="codex-entry-desc">${escapeHtml(plainEnglishGuideText(specimen?.copy ?? r.summary))}</div>
           </div>
         </div>
       `;
@@ -1531,76 +1615,92 @@ export class UIManager {
         <div class="overlay-sheet">
           <div class="overlay-header">
             <div class="overlay-title-group">
-              <span class="overlay-kicker">FIELD GUIDE</span>
-              <h2 class="overlay-title">OPTICAL PHYSICS</h2>
+              <span class="overlay-kicker">PLAIN-ENGLISH GUIDE</span>
+              <h2 class="overlay-title">HOW TO PLAY</h2>
             </div>
             <button class="pill-btn pill-secondary pill-compact" data-action="close">CLOSE</button>
           </div>
 
           <div class="overlay-scroll">
+            <div class="codex-tutorial-banner">
+              <div class="codex-tutorial-copy">
+                <strong>LEARN BY PLAYING (60 SECONDS)</strong>
+                <span>Practice all 4 moves step-by-step on a calm board where you cannot lose.</span>
+              </div>
+              <button class="aperture-play-btn aperture-compact" data-action="start-tutorial">
+                <span class="aperture-play-sheen" aria-hidden="true"></span>
+                <span class="aperture-play-label">PLAY GUIDED TUTORIAL</span>
+              </button>
+            </div>
+
+            <div class="codex-rules-grid">
+              <div class="codex-rule-card rule-win">
+                <span class="codex-rule-kicker">HOW TO WIN</span>
+                <p>Defeat enemies and survive until the top timer reaches <strong>0:00</strong> (or knock out the Boss on Chamber 5).</p>
+              </div>
+              <div class="codex-rule-card rule-lose">
+                <span class="codex-rule-kicker">HOW YOU LOSE</span>
+                <p>You have <strong>3 Lives</strong> (the 3 bars under the timer). If an open hole grows and touches the outer ring, you lose 1 Life. Swipe holes shut fast!</p>
+              </div>
+            </div>
+
+            <h3 class="codex-section-heading">YOUR 4 MOVES</h3>
             <div class="gesture-grid">
               <div class="gesture-panel">
                 <div class="gesture-diagram-open">${GESTURE_SVG_DRAG}</div>
-                <div class="gesture-head-row">${MICRO_SVG_DRAG}<h3>01 · DRAG TO TRAP</h3></div>
-                <p>Plow a Gold wave ahead while draining a dark trap behind.</p>
+                <div class="gesture-head-row">${MICRO_SVG_DRAG}<h3>01 · DRAG = OPEN A TRAP</h3></div>
+                <p>Drag slowly across the liquid to open a dark trap hole. Enemies that touch the hole get shredded for points.</p>
               </div>
 
               <div class="gesture-panel">
                 <div class="gesture-diagram-open">${GESTURE_SVG_STITCH}</div>
-                <div class="gesture-head-row">${MICRO_SVG_SLASH}<h3>02 · SLASH TO SEAL</h3></div>
-                <p>Swipe across any open hole. Late seals trigger Clutch Waves.</p>
-              </div>
-
-              <div class="gesture-panel">
-                <div class="gesture-diagram-open">${GESTURE_SVG_PEARL}</div>
-                <div class="gesture-head-row">${MICRO_SVG_TAP}<h3>03 · TAP TO HEAL</h3></div>
-                <p>Tap anywhere to fire a Pearl wave and heal thin film.</p>
+                <div class="gesture-head-row">${MICRO_SVG_SLASH}<h3>02 · SWIPE = CLOSE A HOLE</h3></div>
+                <p>Swipe fast straight across an open hole to seal it shut before it grows into the outer ring and costs a Life.</p>
               </div>
 
               <div class="gesture-panel">
                 <div class="gesture-diagram-open">${GESTURE_SVG_LOOP}</div>
-                <div class="gesture-head-row">${MICRO_SVG_LOOP}<h3>04 · LOOP TO CAGE</h3></div>
-                <p>Draw a closed loop around foes to lift a 3D bubble. Tap to implode or slash mid-air.</p>
+                <div class="gesture-head-row">${MICRO_SVG_LOOP}<h3>03 · CIRCLE = BUBBLE TRAP</h3></div>
+                <p>Draw a circle around enemies to lift them in a floating 3D bubble. Tap the bubble to pop them all at once!</p>
+              </div>
+
+              <div class="gesture-panel">
+                <div class="gesture-diagram-open">${GESTURE_SVG_PEARL}</div>
+                <div class="gesture-head-row">${MICRO_SVG_TAP}<h3>04 · TAP = BLAST &amp; REPAIR</h3></div>
+                <p>Tap anywhere to spend a glowing bottom orb. It blasts enemies away and repairs dangerous thin spots.</p>
               </div>
             </div>
 
-            <h3 class="codex-section-heading">FIVE ARCHITECTURAL WORLDS</h3>
-            <div class="codex-world-grid">${worldsHtml}</div>
-
+            <h3 class="codex-section-heading">WHAT YOU SEE ON SCREEN</h3>
             <div class="spectrum-bar-wrap">
-              <div class="spectrum-bar" aria-label="Optical Film Thickness Spectrum"></div>
+              <div class="spectrum-bar" aria-label="Liquid Colors Guide"></div>
               <div class="spectrum-legend">
                 <div class="spectrum-item" style="--swatch:#7d68b8">
-                  <strong>&lt; 20nm · NEWTON BLACK</strong>
-                  Expanding rim shreds foes. Seal before it hits the ring.
+                  <strong>DARK HOLE (TRAP)</strong>
+                  Shreds enemies that hit its edge. Swipe fast across it to close before it reaches the ring.
                 </div>
                 <div class="spectrum-item" style="--swatch:#b59dff">
-                  <strong>1.8s · VIOLET FLASH</strong>
-                  Pre-pop warning. Lure enemies in or slash shut early.
+                  <strong>VIOLET FLASH (ABOUT TO OPEN)</strong>
+                  Warns that a dark trap hole is about to pop open here. Lure enemies near it!
                 </div>
-                <div class="spectrum-item" style="--swatch:#e2ecff">
-                  <strong>20–180nm · SILVER</strong>
-                  Critical thin film. One more wake pass opens a dark trap.
+                <div class="spectrum-item" style="--swatch:#7be8ff">
+                  <strong>GLOWING ORBS (BOTTOM)</strong>
+                  Your Blast &amp; Repair charges. Tap anywhere to fire a shockwave; shredding foes refills them.
                 </div>
                 <div class="spectrum-item" style="--swatch:#f5d07a">
-                  <strong>180–340nm · GOLD</strong>
-                  High-tension wave crest. Pushes enemies and sweeps Dew.
-                </div>
-                <div class="spectrum-item" style="--swatch:#ff7ce0">
-                  <strong>340–460nm · MAGENTA</strong>
-                  Focuses sunbeams and ricochets Prism Split shockwaves.
-                </div>
-                <div class="spectrum-item" style="--swatch:#3ee8b5">
-                  <strong>460+ nm · EMERALD</strong>
-                  Thick refuge film. Slows chasers and cushions the rim.
+                  <strong>GOLD DROPS (BONUS)</strong>
+                  Drag through floating gold drops for extra points and faster Blast Orb recharge.
                 </div>
               </div>
             </div>
+
+            <h3 class="codex-section-heading">FIVE WORLDS</h3>
+            <div class="codex-world-grid">${worldsHtml}</div>
 
             <h3 class="codex-section-heading">FIVE BOSS ENCOUNTERS</h3>
             <div class="codex-list-grid">${bossesHtml}</div>
 
-            <h3 class="codex-section-heading">24 REAGENT SPECIMENS</h3>
+            <h3 class="codex-section-heading">24 UPGRADES</h3>
             <div class="codex-list-grid">${reagentsHtml}</div>
           </div>
         </div>
@@ -1608,6 +1708,15 @@ export class UIManager {
     `;
 
     this.bindAction('close', () => this.controller.closeOverlay());
+    this.bindAction('start-tutorial', () => {
+      const extCtrl = this.controller as ExtendedController;
+      if (extCtrl.startTutorial) {
+        extCtrl.startTutorial();
+      } else {
+        this.controller.resetOnboarding();
+        this.controller.startCampaignChamber('c1_1');
+      }
+    });
   }
 
   // ---------- 6. LIVE 3D ATELIER (THEMES | 360° BOSS RELIC GALLERY) ----------
@@ -2202,11 +2311,20 @@ export class UIManager {
             .join('')}</div>`
         : '';
 
+    const defeatTipText =
+      hud.defeatTip?.trim() ||
+      'An open hole hit the outer ring 3 times. Swipe fast across glowing holes to close them before they reach the edge!';
+
     this.screenContainer.innerHTML = `
       <div class="overlay-backdrop ceremony-backdrop defeat-backdrop">
         <div class="ceremony-stage ceremony-defeat" style="--world-grad:${world.swatchGradient}">
           <div class="ceremony-kicker defeat-kicker">${escapeHtml(`${world.worldName} · ${hud.chamber.name}`)}</div>
-          <h2 class="ceremony-display-title defeat-title">FILM BROKEN</h2>
+          <h2 class="ceremony-display-title defeat-title">OUT OF LIVES</h2>
+
+          <div class="defeat-tip-card" role="note" aria-label="Tip for next try">
+            <span class="defeat-tip-kicker">WHY YOU LOST · TIP</span>
+            <p class="defeat-tip-text">${escapeHtml(defeatTipText)}</p>
+          </div>
 
           <div class="editorial-stat-ribbon" role="list" aria-label="Run Highlights">
             <div class="ribbon-stat" role="listitem">
@@ -2223,7 +2341,7 @@ export class UIManager {
             </div>
             <div class="ribbon-stat" role="listitem">
               <span class="ribbon-stat-val tabular-num">${hud.stitchesTotal}</span>
-              <span class="ribbon-stat-label">SEALS</span>
+              <span class="ribbon-stat-label">CLOSED</span>
             </div>
           </div>
 
@@ -2232,9 +2350,10 @@ export class UIManager {
           <div class="ceremony-actions">
             <button class="aperture-play-btn" data-action="retry">
               <span class="aperture-play-sheen" aria-hidden="true"></span>
-              <span class="aperture-play-label">RETRY</span>
+              <span class="aperture-play-label">TRY AGAIN</span>
             </button>
             <div class="ceremony-sub-actions">
+              <button class="pill-btn pill-secondary" data-action="codex">HOW TO PLAY</button>
               <button class="pill-btn pill-secondary" data-action="atlas">CHAMBERS</button>
               <button class="pill-btn pill-secondary" data-action="title">TITLE</button>
             </div>
@@ -2244,6 +2363,7 @@ export class UIManager {
     `;
 
     this.bindAction('retry', () => this.controller.restartChamber());
+    this.bindAction('codex', () => this.controller.openCodex());
     this.bindAction('atlas', () => this.controller.openAtlas());
     this.bindAction('title', () => this.controller.returnToTitle());
   }
